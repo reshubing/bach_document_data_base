@@ -1,23 +1,18 @@
 #pragma once
-#include <iostream>
+
+#include <atomic>
 #include <memory>
 #include <string>
-#include <string_view>
-#include <sul/dynamic_bitset.hpp>
-#include "VertexLabelIdEntry.h"
-#include "VertexEntry.h"
-#include "BACH/label/LabelManager.h"
-#include "BACH/property/PropertyFileBuilder.h"
-#include "BACH/property/PropertyFileParser.h"
-#include "BACH/sstable/SSTableBuilder.h"
-#include "BACH/sstable/Version.h"
+#include <unordered_map>
+#include <shared_mutex>
 #include "BACH/utils/types.h"
-#include "BACH/utils/Options.h"
-
+#include "DocumentCollectionManager.h"
 
 namespace BACH
 {
 	class DB;
+
+	// 文档数据库内存管理器
 	class MemoryManager
 	{
 	public:
@@ -27,47 +22,26 @@ namespace BACH
 		MemoryManager(DB* _db);
 		~MemoryManager() = default;
 
-		void AddVertexLabel();
-		void AddEdgeLabel(label_t src_label, label_t dst_label);
+		// 集合管理
+		collection_id_t AddCollection(const std::string& collection_name);
 
-		vertex_t AddVertex(label_t label_id);
-		void PutVertex(label_t label_id, vertex_t vertex_id,
-			std::string_view property);
-		std::shared_ptr<std::string> GetVertex(vertex_t vertex, label_t label,
-			time_t now_time);
-		vertex_t GetVertexNum(label_t label_id) const;
-		void DelVertex(vertex_t vertex, label_t label, time_t now_time);
+		// 文档CRUD操作
+		doc_id_t PutDocument(collection_id_t collection_id, const document_t& document, time_t now_time);
+		std::shared_ptr<document_t> GetDocument(collection_id_t collection_id, doc_id_t doc_id, time_t now_time);
+		void DeleteDocument(collection_id_t collection_id, const PrimaryKeyValue& primary_key, time_t now_time);
 
-		void PutEdge(vertex_t src, vertex_t dst, label_t label,
-			edge_property_t property, time_t now_time);
-		void DelEdge(vertex_t src, vertex_t dst, label_t label, time_t now_time);
-		edge_property_t GetEdge(vertex_t src, vertex_t dst, label_t label,
-			time_t now_time);
-		void GetEdges(vertex_t src, label_t label, time_t now_time,
-			std::shared_ptr<std::vector
-			<std::pair<vertex_t, edge_property_t>>> answer_temp[3],
-			vertex_t& c,
-			const std::function<bool(edge_property_t&)>& func);
-		void EdgeLabelScan(label_t label,
-			const std::function<void(vertex_t&, vertex_t&, edge_property_t&)>& func);
-
-		size_t GetMergeType(label_t label_id, vertex_t src_b, idx_t level);
-		time_t GetVertexDelTime(label_t edge_label_id, vertex_t src) const;
-		VersionEdit* MemTablePersistence(label_t label_id,
-			idx_t file_id, std::shared_ptr < SizeEntry > size_info);
-		void PersistenceAll();
-
-		void merge_answer(std::shared_ptr<std::vector
-			<std::pair<vertex_t, edge_property_t>>> answer_temp[3],
-			vertex_t& c);
+		// 内存管理
+		void check_memory_pressure();
+		void flush_largest_shards(size_t target_memory_ratio = 30);
+		void flush_shard(std::shared_ptr<DocumentShard> shard);
 
 	private:
-		ConcurrentArray <EdgeLabelEntry*> EdgeLabelIndex;
-		ConcurrentArray <VertexLabelEntry*> VertexLabelIndex;
-		DB* db;
+		DocumentCollectionManager collection_manager;
 
-		void vertex_property_persistence(label_t label_id);
-		void immute_memtable(std::shared_ptr<SizeEntry> size_info, label_t label);
-		edge_t find_edge(vertex_t src, vertex_t dst, std::shared_ptr < SizeEntry > entry);
+		// 内存监控
+		std::atomic<size_t> total_memory_usage;
+		size_t memory_limit;
+
+		DB* db;
 	};
 }

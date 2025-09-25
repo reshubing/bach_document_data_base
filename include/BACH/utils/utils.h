@@ -127,7 +127,8 @@ namespace BACH
 		}
 		inline size_t highbit(size_t x)
 		{
-			return std::bit_width(x) - 1;
+			if (x == 0) return 0;
+			return 31 - __builtin_clz(x);
 		}
 		template<typename T>
 		inline T GetDecodeFixed(const char* data)

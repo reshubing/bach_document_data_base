@@ -40,7 +40,7 @@ namespace BACH
 		std::map <vertex_t, time_t> del_table;
 		size_t size = 0;
 		time_t max_time = 0;
-		SizeEntry(vertex_t _begin_k, vertex_t _size, 
+		SizeEntry(vertex_t _begin_k, vertex_t _size,
 			std::shared_ptr<SizeEntry> _next = NULL);
 		void delete_entry();
 	};

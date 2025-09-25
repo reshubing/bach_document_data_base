@@ -37,7 +37,7 @@ namespace BACH
 		std::mutex CompactionCVMutex;
 		std::condition_variable CompactionCV;
 		std::queue<Compaction> CompactionList;
-		std::vector<      //label
+		std::vector<      //label  通过这个来标识不同的LSM树，每个文档一个lsm树
 			std::vector<  //level
 			std::vector<  //src_b
 			idx_t>>> FileNumList;

@@ -32,6 +32,13 @@ namespace BACH
 		double FALSE_POSITIVE = 0.01;
 		size_t MAX_LEVEL = 5;
 		size_t LEVEL_SIZE_RITIO = 10;
+
+		// 文档数据库常量
+		static const size_t DOCS_PER_SHARD = 5000;                    // 每个分片文档数
+		static const size_t SHARD_SOFT_MEMORY_LIMIT = 900 * 1024;     // 分片软内存限制(900KB)
+		static const size_t SHARD_HARD_MEMORY_LIMIT = 2 * 1024 * 1024; // 分片硬内存限制(2MB)
+
+
 	};
 #endif // OPTION
 
