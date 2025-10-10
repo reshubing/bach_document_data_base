@@ -129,7 +129,6 @@ namespace BACH
 
 		// 主键相关方法
 		doc_id_t find_doc_id_by_primary_key(const PrimaryKeyValue& primary_key);
-		std::pair<PrimaryKeyValue, DocValue> parse_doc_value(const std::string& json_str);
 
 	public:
 		// CRUD操作
