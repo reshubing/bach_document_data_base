@@ -68,8 +68,9 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 	}
 
 	doc_id_t DocumentCollection::put_document(const document_t& document, time_t now_time) {
-		// 解析文档，获取主键和压缩内容
-		auto [primary_key, doc_value] = parse_doc_value(document);
+		// 创建文档条目并解析JSON
+		DocumentEntry entry;
+		PrimaryKeyValue primary_key = entry.parse_doc_value(document, schema.get());
 
 		doc_id_t existing_id = find_doc_id_by_primary_key(primary_key);
 		doc_id_t doc_id;
@@ -80,6 +81,10 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 			// 新文档，生成新doc_id
 			doc_id = next_doc_id++;
 		}
+
+		// 设置文档ID
+		entry.doc_id = doc_id;
+		entry.timestamp = now_time;
 
 		auto shard = get_or_create_shard(doc_id);
 
@@ -108,8 +113,8 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 			accessor.insert(std::make_pair(doc_id, predicted_pool_index));
 		}
 
-		// 创建文档条目并设置版本关系
-		DocumentEntry entry(doc_id, std::move(doc_value), now_time, prev_version);
+		// 设置版本关系
+		entry.prev_version = prev_version;
 
 
 		// 执行push_back操作
@@ -230,94 +235,6 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 		return 0;
 	}
 
-	// 解析JSON字符串，返回主键值和压缩的文档值
-	std::pair<PrimaryKeyValue, DocValue> DocumentCollection::parse_doc_value(const std::string& json_str) {
-		if (!schema) {
-			throw std::runtime_error("Schema not set");
-		}
-
-		std::vector<std::string> pk_values;
-		DocValue doc_val;
-		size_t pos = 1; // 跳过{
-		bool first = true;
-
-		// 辅助lambda用于递归解析对象
-		auto parse_object = [&](auto& self, size_t& p, bool is_root) -> std::string {
-			std::string result;
-			bool f = true;
-			while (p < json_str.length()) {
-				// 跳过空白
-				while (p < json_str.length() && std::isspace(json_str[p])) p++;
-				if (p >= json_str.length() || json_str[p] == '}') break;
-
-				// 解析字段名
-				if (json_str[p] != '"') throw std::runtime_error("Invalid JSON");
-				p++; // 跳过"
-				size_t start = p;
-				while (p < json_str.length() && json_str[p] != '"') p++;
-				std::string field_name = json_str.substr(start, p - start);
-				p++; // 跳过"
-
-				// 跳过:和空白
-				while (p < json_str.length() && (std::isspace(json_str[p]) || json_str[p] == ':')) p++;
-
-				// 解析值
-				start = p;
-				std::string value;
-				if (json_str[p] == '{') {
-					p++; // 跳过{
-					value = "{" + self(self, p, false) + "}";
-					if (p >= json_str.length() || json_str[p] != '}') throw std::runtime_error("Invalid JSON");
-					p++; // 跳过}
-				} else if (json_str[p] == '"') {
-					p++;
-					while (p < json_str.length() && json_str[p] != '"') {
-						if (json_str[p] == '\\') p++;
-						p++;
-					}
-					value = '"' + json_str.substr(start + 1, p - start - 1) + '"';
-					p++; // 跳过"
-				} else {
-					while (p < json_str.length() && json_str[p] != ',' && json_str[p] != '}') p++;
-					value = json_str.substr(start, p - start);
-				}
-
-				// 获取字段索引
-				auto it = schema->field_index.find(field_name);
-				if (it == schema->field_index.end()) continue;
-				size_t index = it->second;
-
-				// 如果是根级且是主键
-				if (is_root && std::find(schema->primary_key_fields.begin(), schema->primary_key_fields.end(), field_name) != schema->primary_key_fields.end()) {
-					pk_values.push_back(value);
-				} else {
-					// 非主键，添加到result
-					if (!f) result += ",";
-					result += std::to_string(index) + ":" + value;
-					f = false;
-				}
-
-				// 跳过,
-				if (p < json_str.length() && json_str[p] == ',') p++;
-			}
-			return result;
-		};
-
-		doc_val = parse_object(parse_object, pos, true);
-
-		// 构造PrimaryKeyValue
-		PrimaryKeyValue pk;
-		if (pk_values.size() == 1) {
-			pk = pk_values[0];
-		} else {
-			for (size_t i = 0; i < pk_values.size(); ++i) {
-				if (i > 0) pk += "|";
-				pk += pk_values[i];
-			}
-		}
-
-		return {pk, doc_val};
-	}
 
 	// DocumentCollectionManager实现
 	DocumentCollectionManager::DocumentCollectionManager() : next_collection_id(1) {}

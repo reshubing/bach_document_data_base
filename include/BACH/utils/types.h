@@ -14,6 +14,9 @@ namespace BACH
 	using document_t = std::string;      // 文档内容(JSON字符串)
 	using shard_id_t = uint32_t;         // 分片ID
 
+	// 主键值类型（复合主键使用|分隔的字符串形式）
+	using PrimaryKeyValue = std::string;
+
 	using label_t = uint16_t;
 	using vertex_t = uint32_t;
 	using vertex_num_t = uint32_t;
