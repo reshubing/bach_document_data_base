@@ -18,39 +18,39 @@ void test_document_entry_parse() {
     SimpleCollectionSchema schema;
     schema.fields = {
         // 根级字段
-        {"name", BACH::FieldType::STRING, true},         // 主键
+        {"company", BACH::FieldType::STRING, true},      // 主键
         {"founded", BACH::FieldType::INT64, false},
         {"isPublic", BACH::FieldType::BOOL, false},
         {"employees", BACH::FieldType::INT64, false},
         {"ceo", BACH::FieldType::NIL, false},
+        {"headquarters", BACH::FieldType::GROUP, false},
         // headquarters对象字段
-        {"headquarters.name", BACH::FieldType::STRING, false},
         {"headquarters.country", BACH::FieldType::STRING, false},
         {"headquarters.city", BACH::FieldType::STRING, false},
         {"headquarters.address", BACH::FieldType::STRING, false},
         // departments数组和其中的对象字段
-        {"departments", BACH::FieldType::ARRAY, false},
-        {"departments[].name", BACH::FieldType::STRING, false},
-        {"departments[].manager", BACH::FieldType::STRING, false},
-        {"departments[].memberCount", BACH::FieldType::INT64, false},
+        {"departments", BACH::FieldType::GROUPARRAY, false},
+        {"departments.name", BACH::FieldType::STRING, false},
+        {"departments.manager", BACH::FieldType::STRING, false},
+        {"departments.memberCount", BACH::FieldType::INT64, false},
         // tags数组
         {"tags", BACH::FieldType::ARRAY, false}
     };
-    schema.primary_key_fields = {"name"};
+    schema.primary_key_fields = {"company"};
     schema.field_index = {
-        {"name", 0},
+        {"company", 0},
         {"founded", 1},
         {"isPublic", 2},
         {"employees", 3},
         {"ceo", 4},
-        {"headquarters.name", 5},
+        {"headquarters", 5},
         {"headquarters.country", 6},
         {"headquarters.city", 7},
         {"headquarters.address", 8},
         {"departments", 9},
-        {"departments[].name", 10},
-        {"departments[].manager", 11},
-        {"departments[].memberCount", 12},
+        {"departments.name", 10},
+        {"departments.manager", 11},
+        {"departments.memberCount", 12},
         {"tags", 13}
     };
     // 暂时简化pre和is_nested_primary，设为空
@@ -60,14 +60,13 @@ void test_document_entry_parse() {
     // 创建DocumentEntry
     BACH::DocumentEntry entry;
 
-    // 测试JSON - 用户提供的复杂示例（包含重复字段名）
+    // 测试JSON - 用户提供的复杂示例
     std::string json = R"(
     {
-        "name": "科技有限公司",
+        "company": "科技有限公司",
         "founded": 2020,
         "isPublic": false,
         "headquarters": {
-            "name":"china_technology",
             "country": "中国",
             "city": "深圳",
             "address": "南山区科技园路1号"
@@ -75,12 +74,17 @@ void test_document_entry_parse() {
         "employees": 250,
         "departments": [
             {
-                "name": "研发部",
+                "name": "b",
                 "manager": "赵六",
                 "memberCount": 120
             },
             {
-                "name": "市场部",
+                "manager": "孙七",
+                "name": "a",
+                "memberCount": 30
+            },
+            {
+                "name": "c",
                 "manager": "孙七",
                 "memberCount": 30
             }
@@ -97,8 +101,11 @@ void test_document_entry_parse() {
     bach_schema.pre = schema.pre;
     bach_schema.is_nested_primary = schema.is_nested_primary;
 
+    std::cout << "begin test !!!" << std::endl; 
+
     // 调用parse_doc_value
     BACH::PrimaryKeyValue pk = entry.parse_doc_value(json, &bach_schema);
+
 
     // 验证主键
     assert(pk == "科技有限公司");
@@ -118,6 +125,36 @@ void test_document_entry_parse() {
     // 验证根对象有子节点
     assert(!entry.json_tree[0].empty());
     std::cout << "Root object has " << entry.json_tree[0].size() << " child fields" << std::endl;
+
+    // 对json_tree进行排序
+    entry.sort_json_tree();
+
+    // 打印json_tree
+    std::cout << "\n=== json_tree ===" << std::endl;
+    for (size_t i = 0; i < entry.json_tree.size(); ++i) {
+        std::cout << "json_tree[" << i << "]: ";
+        for (size_t j = 0; j < entry.json_tree[i].size(); ++j) {
+            std::cout << (int)entry.json_tree[i][j];
+            if (j < entry.json_tree[i].size() - 1) {
+                std::cout << ",";
+            }
+        }
+        std::cout << std::endl;
+    }
+
+    // 打印json_field_pool
+    std::cout << "\n=== json_field_pool ===" << std::endl;
+    for (size_t i = 0; i < entry.json_field_pool.size(); ++i) {
+        const auto& field = entry.json_field_pool[i];
+        std::cout << "json_field_pool[" << i << "]: type=" << (int)field.field_type_index
+                  << ", begin=" << field.begin << ", end=" << field.end;
+        // 打印对应的JSON内容片段
+        if (field.begin < entry.content.size() && field.end <= entry.content.size() && field.begin <= field.end) {
+            std::string value = entry.content.substr(field.begin, field.end - field.begin);
+            std::cout << ", value='" << value << "'";
+        }
+        std::cout << std::endl;
+    }
 
     std::cout << "test_document_entry_parse passed!" << std::endl;
 }

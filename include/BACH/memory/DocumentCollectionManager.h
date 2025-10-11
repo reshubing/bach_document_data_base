@@ -34,7 +34,8 @@ namespace BACH
 		std::unordered_map<std::string, size_t> field_index;   // 字段名到索引的映射
 		std::vector<size_t> pre;  // 嵌套关系，pre[i] 是字段i的父字段索引，SIZE_MAX 表示根级
         std::vector<bool> is_nested_primary;  // 是否为嵌套内主键字段
-
+		
+		CollectionSchema() : fields(), primary_key_fields(), field_index(), pre(), is_nested_primary() {}
 		CollectionSchema(std::vector<FieldDefinition> fields, std::vector<std::string> primary_key_fields, std::unordered_map<std::string, size_t> field_index, std::vector<size_t> pre, std::vector<bool> is_nested_primary) : fields(fields), primary_key_fields(primary_key_fields), field_index(field_index), pre(pre), is_nested_primary(is_nested_primary) {}
 	};
 
@@ -133,7 +134,7 @@ namespace BACH
 	public:
 		// CRUD操作
 		doc_id_t put_document(const document_t& document, time_t now_time);
-		std::shared_ptr<DocValue> get_document(doc_id_t doc_id, time_t now_time);
+		std::shared_ptr<document_t> get_document(doc_id_t doc_id, time_t now_time);
 		void delete_document(const PrimaryKeyValue& primary_key, time_t now_time);
 	};
 

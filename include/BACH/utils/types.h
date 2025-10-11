@@ -37,10 +37,11 @@ namespace BACH
 		DOUBLE,
 		BOOL,
 		ARRAY,
-		OBJECT,
+		GROUP,
+		GROUPARRAY,
 		NIL,  // 使用NIL替代NULL，避免与C++关键字冲突
 		TIMESTAMP,
-		BINARY
+		BINARY,
 	};
 	const unsigned long singel_filter_allocation_size = sizeof(size_t) + sizeof(idx_t);
 	const unsigned long singel_edge_total_info_size = sizeof(vertex_t) + sizeof(edge_property_t);

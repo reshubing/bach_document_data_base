@@ -11,7 +11,7 @@ namespace BACH
 {
 	
     struct TreePointEntry{
-        uint8_t field_type;
+        uint8_t field_type_index;//代表这个字段在CollectionSchema的field_index中的索引
         uint16_t begin;//代表这个字段在string中的起始位置
         uint16_t end;//代表这个字段在string中的结束位置
         //[begin,end)
@@ -50,7 +50,13 @@ namespace BACH
 		// 解析JSON并构建树结构，返回主键值
 		PrimaryKeyValue parse_doc_value(const std::string& json_str, const struct CollectionSchema* schema);
 
+		// 对json_tree进行排序，按照field_type_index排序
+		void sort_json_tree();
+
 	private:
+		// 比较两个子树的辅助函数
+		bool compare_subtrees(uint8_t a, uint8_t b) const;
+
 		// 递归解析JSON对象
 		void parse_json_object(const std::string& json_str, size_t& pos, size_t father_pos,
 							   const struct CollectionSchema* schema, std::vector<std::string>& pk_values,
