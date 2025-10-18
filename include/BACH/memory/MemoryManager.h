@@ -5,7 +5,10 @@
 #include <string>
 #include <unordered_map>
 #include <shared_mutex>
+#include <vector>
+#include <utility>
 #include "BACH/utils/types.h"
+#include "BACH/file/FileWriter.h"
 #include "DocumentCollectionManager.h"
 
 namespace BACH

@@ -25,6 +25,11 @@ namespace BACH
 		vertex_t FILE_MERGE_NUM = 16;
 		size_t READ_BUFFER_SIZE = 1024 * 1024;
 		size_t WRITE_BUFFER_SIZE = 1024 * 1024;
+		size_t READ_DOCLIST_BUFFER_SIZE = 64 * 1024;      // 文档列表缓冲区大小
+		size_t READ_DOC_OFFSET_BUFFER_SIZE = 64 * 1024;    // 文档偏移缓冲区大小
+		size_t READ_CSR_BUFFER_SIZE = 128 * 1024;          // CSR数据缓冲区大小
+		size_t READ_METADATA_BUFFER_SIZE = 128 * 1024;     // 元数据缓冲区大小
+		size_t READ_FIELD_DATA_BUFFER_SIZE = 256 * 1024;   // 字段数据缓冲区大小
 		size_t NUM_OF_COMPACTION_THREAD = 8;
 		size_t QUERY_LIST_SIZE = 160;
 		size_t MAX_FILE_READER_CACHE_SIZE = 0;

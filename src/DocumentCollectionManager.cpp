@@ -69,7 +69,7 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 
 	doc_id_t DocumentCollection::put_document(const document_t& document, time_t now_time) {
 		// 创建文档条目并解析JSON
-		DocumentEntry entry;
+		DocumentEntry entry(0, document, now_time);
 		PrimaryKeyValue primary_key = entry.parse_doc_value(document, schema.get());
 
 		doc_id_t existing_id = find_doc_id_by_primary_key(primary_key);
@@ -84,7 +84,6 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 
 		// 设置文档ID
 		entry.doc_id = doc_id;
-		entry.timestamp = now_time;
 
 		auto shard = get_or_create_shard(doc_id);
 

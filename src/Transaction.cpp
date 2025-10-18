@@ -95,10 +95,11 @@ namespace BACH
 			if (src - iter.GetFile()->vertex_id_b < iter.GetFile()->filter->size())
 				if ((*iter.GetFile()->filter)[src - iter.GetFile()->vertex_id_b])
 				{
-					SSTableParser parser(label, db->ReaderCaches->find(iter.GetFile()), db->options);
-					auto found = parser.GetEdge(src, dst);
-					if (!std::isnan(found))
-						return found;
+					// SSTableParser parser(label, db->ReaderCaches->find(iter.GetFile()), db->options);
+					// auto found = parser.GetEdge(src, dst);
+					// if (!std::isnan(found))
+					// 	return found;
+					// SSTableParser commented out
 				}
 			iter.next();
 		}
@@ -121,9 +122,10 @@ namespace BACH
 			if (src - iter.GetFile()->vertex_id_b < iter.GetFile()->filter->size())
 				if ((*iter.GetFile()->filter)[src - iter.GetFile()->vertex_id_b])
 				{
-					SSTableParser parser(label, db->ReaderCaches->find(iter.GetFile()), db->options);
-					parser.GetEdges(src, answer_temp[(c + 1) % 3], func);
-					db->Memtable->merge_answer(answer_temp, c);
+					// SSTableParser parser(label, db->ReaderCaches->find(iter.GetFile()), db->options);
+					// parser.GetEdges(src, answer_temp[(c + 1) % 3], func);
+					// db->Memtable->merge_answer(answer_temp, c);
+					// SSTableParser commented out
 				}
 			iter.next();
 		}
@@ -138,16 +140,17 @@ namespace BACH
 		for (auto& i : version->FileIndex[label])
 			for (auto& j : i)
 			{
-				SSTableParser parser(label, db->ReaderCaches->find(j), db->options);
-				if (!parser.GetFirstEdge())
-					continue;
-				do
-				{
-					auto src = parser.GetNowEdgeSrc();
-					auto dst = parser.GetNowEdgeDst();
-					auto prop = parser.GetNowEdgeProp();
-					func(src, dst, prop);
-				} while (parser.GetNextEdge());
+				// SSTableParser parser(label, db->ReaderCaches->find(j), db->options);
+				// if (!parser.GetFirstEdge())
+				// 	continue;
+				// do
+				// {
+				// 	auto src = parser.GetNowEdgeSrc();
+				// 	auto dst = parser.GetNowEdgeDst();
+				// SSTableParser commented out
+				//	auto prop = parser.GetNowEdgeProp();
+				//	func(src, dst, prop);
+				// } while (parser.GetNextEdge());
 			}
 	}
 }

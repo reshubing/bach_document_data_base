@@ -1,3 +1,5 @@
+// SSTableParser.cpp - Commented out
+/*
 #include "BACH/sstable/SSTableParser.h"
 #include "BACH/sstable/FileMetaData.h"
 namespace BACH
@@ -31,7 +33,7 @@ namespace BACH
 		// 第二部分是记录src对应的dst在边数组中的位置范围，例如src为10对应的dst范围为( edge_list[src_info_list[src-1]],edge_list[src_info_list[src]] ]
 
 		//filter_allocation_end_pos = file_size - sizeof(vertex_t) * 2 - sizeof(edge_num_t);
-		// 第四部分是布隆过滤器的分配数组，长度为固定长度，即代表文件中能表示的src_vertex_id的范围，然后每个字段为（filter_len，hash_func_num）,就可以计算出布隆过滤器的数组长度 
+		// 第四部分是布隆过滤器的分配数组，长度为固定长度，即代表文件中能表示的src_vertex_id的范围，然后每个字段为（filter_len，hash_func_num）,就可以计算出布隆过滤器的数组长度
 
 		//filter_end_pos = filter_allocation_end_pos - (sizeof(size_t) + sizeof(idx_t)) * (src_e - src_b + 1);
 		// 第三部分是布隆过滤器的信息，每一个src分配一个布隆过滤器，布隆过滤器不是定长的，因此需要第四部分的过滤器分配数组来标识src对应的布隆过滤器,并且由filter_len来标识过滤器长度
@@ -44,7 +46,7 @@ namespace BACH
 	{
 		x.valid = false;
 	}
-	
+
 	SSTableParser::~SSTableParser()
 	{
 		if(valid)
@@ -275,3 +277,4 @@ namespace BACH
 		return true;
 	}
 }
+*/

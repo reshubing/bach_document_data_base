@@ -11,7 +11,7 @@ namespace BACH
 {
 	
     struct TreePointEntry{
-        uint8_t field_type_index;//代表这个字段在CollectionSchema的field_index中的索引
+        uint16_t field_type_index;//代表这个字段在CollectionSchema的field_index中的索引
         uint16_t begin;//代表这个字段在string中的起始位置
         uint16_t end;//代表这个字段在string中的结束位置
         //[begin,end)
@@ -21,11 +21,11 @@ namespace BACH
 	struct DocumentEntry
 	{
 		doc_id_t doc_id;           // 集合内文档ID
-		document_t content;        // JSON字符串（去除主键后的内容）
+		document_t content;        // JSON字符串
 		time_t timestamp;          // 时间戳（版本标识）
 		bool deleted;              // 删除标记
 		idx_t prev_version;        // 指向旧版本的pool索引，NONE表示无旧版本
-        vector<vector<uint8_t>> json_tree;
+        vector<vector<uint16_t>> json_tree; //json_tree[i]数组代表json_field_pool中的第i个元素的子节点在json_field_pool中的索引
         vector<TreePointEntry> json_field_pool;
 
 		DocumentEntry() : doc_id(0), timestamp(0), deleted(false), prev_version(NONEINDEX), json_tree(), json_field_pool() {}
@@ -36,9 +36,9 @@ namespace BACH
 			size_t usage = sizeof(DocumentEntry) + content.size();
 
 			// 计算json_tree的内存占用
-			usage += json_tree.capacity() * sizeof(vector<uint8_t>);
+			usage += json_tree.capacity() * sizeof(vector<uint16_t>);
 			for (const auto& subtree : json_tree) {
-				usage += subtree.capacity() * sizeof(uint8_t);
+				usage += subtree.capacity() * sizeof(uint16_t);
 			}
 
 			// 计算json_field_pool的内存占用
@@ -55,7 +55,7 @@ namespace BACH
 
 	private:
 		// 比较两个子树的辅助函数
-		bool compare_subtrees(uint8_t a, uint8_t b) const;
+		bool compare_subtrees(uint16_t a, uint16_t b) const;
 
 		// 递归解析JSON对象
 		void parse_json_object(const std::string& json_str, size_t& pos, size_t father_pos,

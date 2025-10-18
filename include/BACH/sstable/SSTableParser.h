@@ -1,3 +1,5 @@
+// SSTableParser.h - Commented out due to dependency issues
+/*
 #pragma once
 
 #include <limits>
@@ -64,3 +66,4 @@ namespace BACH
 		bool valid = true;
 	};
 }
+*/

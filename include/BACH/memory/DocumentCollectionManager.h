@@ -31,12 +31,13 @@ namespace BACH
 	struct CollectionSchema {
 		std::vector<FieldDefinition> fields;                    // 所有字段定义
 		std::vector<std::string> primary_key_fields;           // 主键字段名列表（支持复合主键）
-		std::unordered_map<std::string, size_t> field_index;   // 字段名到索引的映射
+		std::unordered_map<std::string, size_t> field_index;   // 字段名到fields中的下标的映射，即fields[field_index[field_name]].name = field_name
 		std::vector<size_t> pre;  // 嵌套关系，pre[i] 是字段i的父字段索引，SIZE_MAX 表示根级
         std::vector<bool> is_nested_primary;  // 是否为嵌套内主键字段
+		std::vector<uint8_t> high;  // 记录树高，high[i] 是字段i的树深度
 		
-		CollectionSchema() : fields(), primary_key_fields(), field_index(), pre(), is_nested_primary() {}
-		CollectionSchema(std::vector<FieldDefinition> fields, std::vector<std::string> primary_key_fields, std::unordered_map<std::string, size_t> field_index, std::vector<size_t> pre, std::vector<bool> is_nested_primary) : fields(fields), primary_key_fields(primary_key_fields), field_index(field_index), pre(pre), is_nested_primary(is_nested_primary) {}
+		CollectionSchema() : fields(), primary_key_fields(), field_index(), pre(), is_nested_primary(), high() {}
+		CollectionSchema(std::vector<FieldDefinition> fields, std::vector<std::string> primary_key_fields, std::unordered_map<std::string, size_t> field_index, std::vector<size_t> pre, std::vector<bool> is_nested_primary, std::vector<size_t> high) : fields(fields), primary_key_fields(primary_key_fields), field_index(field_index), pre(pre), is_nested_primary(is_nested_primary), high(high) {}	
 	};
 
 	// 主键值类型（复合主键使用|分隔的字符串形式）

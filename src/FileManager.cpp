@@ -11,21 +11,19 @@ namespace BACH {
 		CompactionCV.notify_one();
 	}
 
-	struct SingelEdgeInformation {
-		vertex_t src_id, dst_id;
-		edge_property_t prop;
+	struct SingelDocInformation {
+		doc_t doc_id;
 		size_t parser_id;
 		int16_t file_id;
-		friend bool operator < (SingelEdgeInformation a, SingelEdgeInformation b)
+		friend bool operator < (SingelDocInformation a, SingelDocInformation b)
 		{
-			if (a.src_id == b.src_id) {
-				return a.dst_id != b.dst_id ? a.dst_id > b.dst_id : a.file_id < b.file_id;
-			}
-			return a.src_id > b.src_id;
+			return a.doc_id > b.doc_id;
 		}
 	};
 
 	//把多个文件归并后生成一个新的文件，然后生成新的Version并将current_version指向这个新的version，然后旧的version如果ref为0就删除这个version并将这个version对应的文件的ref减1，如果文件ref为0则物理删除
+	// VersionEdit* FileManager::MergeSSTable(Compaction& compaction) - Commented out due to SSTableParser dependency
+	/*
 	VersionEdit* FileManager::MergeSSTable(Compaction& compaction) {
 		std::vector<SSTableParser> parsers;
 		std::vector<int16_t> file_ids;
@@ -109,6 +107,7 @@ namespace BACH {
 		}
 		return edit;
 	}
+	*/
 	idx_t FileManager::GetFileID(
 		label_t label, idx_t level, vertex_t src_b)
 	{

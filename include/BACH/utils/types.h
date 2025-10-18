@@ -34,6 +34,7 @@ namespace BACH
 	enum class FieldType : uint8_t {
 		STRING,
 		INT64,
+		INT32,
 		DOUBLE,
 		BOOL,
 		ARRAY,

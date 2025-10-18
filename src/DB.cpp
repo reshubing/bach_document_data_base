@@ -64,19 +64,19 @@ namespace BACH
 		return Transaction(MAXTIME, local_epoch_id, this, get_read_version());
 	}
 
-	label_t DB::AddVertexLabel(std::string label_name)
-	{
-		Memtable->AddVertexLabel();
-		return Labels->AddVertexLabel(label_name);
-	}
-	label_t DB::AddEdgeLabel(std::string edge_label_name,
-		std::string src_label_name, std::string dst_label_name)
-	{
-		auto x = Labels->AddEdgeLabel(
-			edge_label_name, src_label_name, dst_label_name);
-		Memtable->AddEdgeLabel(std::get<1>(x), std::get<2>(x));
-		return std::get<0>(x);
-	}
+	// label_t DB::AddVertexLabel(std::string label_name)
+	// {
+	// 	Memtable->AddVertexLabel();
+	// 	return Labels->AddVertexLabel(label_name);
+	// }
+	// label_t DB::AddEdgeLabel(std::string edge_label_name,
+	// 	std::string src_label_name, std::string dst_label_name)
+	// {
+	// 	auto x = Labels->AddEdgeLabel(
+	// 		edge_label_name, src_label_name, dst_label_name);
+	// 	Memtable->AddEdgeLabel(std::get<1>(x), std::get<2>(x));
+	// 	return std::get<0>(x);
+	// }
 	void DB::CompactAll(double_t ratio)
 	{
 		if(options->MERGING_STRATEGY != Options::MergingStrategy::LEVELING)
@@ -258,7 +258,7 @@ namespace BACH
 						}
 						break;
 					}
-					edit = Files->MergeSSTable(x);
+					// edit = Files->MergeSSTable(x); // Commented out due to SSTableParser dependency
 				}
 				ProgressVersion(edit, time, x.Persistence, type == 1);
 				delete edit;

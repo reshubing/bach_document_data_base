@@ -8,10 +8,8 @@
 
 namespace BACH
 {
-	using vertex_t = uint32_t;
 	using idx_t = uint32_t;
 	using label_t = uint16_t;
-	using edge_property_t = double_t;
 #ifndef OPTION
 #define OPTION
 	struct Options
@@ -48,9 +46,7 @@ namespace BACH
 
 namespace bach
 {
-	using vertex_t = BACH::vertex_t;
 	using label_t = BACH::label_t;
-	using edge_property_t = BACH::edge_property_t;
 
 	class Transaction;
 	class DB
@@ -60,9 +56,7 @@ namespace bach
 		~DB();
 		Transaction BeginTransaction();
 		Transaction BeginReadOnlyTransaction();
-		void AddVertexLabel(std::string label_name);
-		void AddEdgeLabel(std::string label_name,
-			std::string src_label_name, std::string dst_label_name);
+		void AddCollection(std::string collection_name);
 		void CompactAll(double_t ratio);
 	private:
 		const std::unique_ptr<BACH::DB> db;
@@ -72,22 +66,23 @@ namespace bach
 	public:
 		Transaction(std::unique_ptr<BACH::Transaction> _txn);
 		~Transaction();
-		vertex_t AddVertex(label_t label);
-		void PutVertex(label_t label, vertex_t vertex_id, std::string_view property);
-		std::shared_ptr<std::string> GetVertex(vertex_t vertex, label_t label);
-		void DelVertex(vertex_t vertex, label_t label);
-		vertex_t GetVertexNum(label_t label);
+		doc_id_t AddDocument(collection_id_t collection_id);
+		void PutDocument(collection_id_t collection_id, doc_id_t doc_id, std::string_view property);
+		// void PutVertex(label_t label, vertex_t vertex_id, std::string_view property);
+		// std::shared_ptr<std::string> GetVertex(vertex_t vertex, label_t label);
+		// void DelVertex(vertex_t vertex, label_t label);
+		// vertex_t GetVertexNum(label_t label);
 
-		void PutEdge(vertex_t src, vertex_t dst, label_t label,
-			edge_property_t property, bool delete_old = false);
-		void DelEdge(vertex_t src, vertex_t dst, label_t label);
-		edge_property_t GetEdge(
-			vertex_t src, vertex_t dst, label_t label);
-		std::shared_ptr<std::vector<std::pair<vertex_t, edge_property_t>>>
-			GetEdges(vertex_t src, label_t label,
-				const std::function<bool(edge_property_t&)>& func = [](edge_property_t x) {return true; });
-		void EdgeLabelScan(label_t label,
-			const std::function<void(vertex_t&, vertex_t&, edge_property_t&)>& func);
+		// void PutEdge(vertex_t src, vertex_t dst, label_t label,
+		// 	edge_property_t property, bool delete_old = false);
+		// void DelEdge(vertex_t src, vertex_t dst, label_t label);
+		// edge_property_t GetEdge(
+		// 	vertex_t src, vertex_t dst, label_t label);
+		// std::shared_ptr<std::vector<std::pair<vertex_t, edge_property_t>>>
+		// 	GetEdges(vertex_t src, label_t label,
+		// 		const std::function<bool(edge_property_t&)>& func = [](edge_property_t x) {return true; });
+		// void EdgeLabelScan(label_t label,
+		// 	const std::function<void(vertex_t&, vertex_t&, edge_property_t&)>& func);
 
 	private:
 		const std::unique_ptr<BACH::Transaction> txn;
