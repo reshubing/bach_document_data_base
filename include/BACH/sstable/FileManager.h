@@ -30,7 +30,7 @@ namespace BACH
 		void AddCompaction(Compaction& compaction);
 		VersionEdit* MergeSSTable(Compaction& compaction);
 		idx_t GetFileID(
-			label_t label, idx_t level, vertex_t src_b);
+			label_t label, idx_t level, doc_id_t doc_id_b);
 
 	private:
 		DB* db;

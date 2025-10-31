@@ -123,7 +123,7 @@ namespace BACH
 	7.通过以上逻辑，flush_shard进行落盘生成sstable，参考sstablebuilder实现
 
 	*/
-	VersionEdit* MemoryManager::flush_shard(std::shared_ptr<DocumentShard> shard)
+	VersionEdit* MemoryManager::flush_shard(std::shared_ptr<DocumentShard> shard, idx_t file_id)
 	{
 		{
 			std::unique_lock<std::shared_mutex> lock(shard->mutex);
@@ -134,9 +134,9 @@ namespace BACH
 			shard->immutable = true;
 		}
 
-		auto temp_file_metadata = new FileMetaData(label_id,
-			0, size_info->begin_vertex_id, file_id,
-			db->Labels->GetEdgeLabel(label_id));
+		auto temp_file_metadata = new FileMetaData(shard->collection_id, 0, shard->doc_id2pool_index->begin()->first, file_id);
+		// 生成SSTable文件路径
+		std::string file_path = temp_file_metadata->file_name;
 
 		// 获取集合信息
 		auto collection = collection_manager.get_collection(shard->collection_id);
@@ -148,9 +148,6 @@ namespace BACH
 		}
 
 		auto schema = collection->schema;
-
-		// 生成SSTable文件路径
-		std::string file_path = DocumentSSTableBuilder::GenerateSSTableFilePath(shard, collection_manager, db->options);
 
 		// 创建文件写入器
 		auto file_writer = std::make_shared<FileWriter>(file_path);

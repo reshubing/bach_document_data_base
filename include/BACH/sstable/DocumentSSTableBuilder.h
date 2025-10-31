@@ -76,11 +76,6 @@ namespace BACH
 		// CSR数据管理
 		void serializeCurrentCSRData();
 
-		// 文件路径生成
-		static std::string GenerateSSTableFilePath(
-			std::shared_ptr<DocumentShard> shard,
-			const DocumentCollectionManager& collection_manager,
-			std::shared_ptr<Options> options);
 
 	private:
 		std::shared_ptr<FileWriter> writer;

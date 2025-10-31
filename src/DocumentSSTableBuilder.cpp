@@ -233,10 +233,9 @@ namespace BACH
 	{
 		std::string buffer;
 
-		// 写入doc_id_list的大小
+		// 记录doc_id_list的大小
 		uint32_t doc_id_count = static_cast<uint32_t>(doc_id_list.size());
-		// util::PutFixed(buffer, doc_id_count);
-		// doc_id_count直接写到filemetadata中
+		// doc_id_count会写到文件最后
 
 		// 写入doc_id_list和doc_offset_list，按照(doc_id[i], doc_offset[i])对挨着写
 		for (size_t i = 0; i < doc_id_count; i++) {
@@ -383,33 +382,8 @@ namespace BACH
 			util::PutFixed(offset_buffer, field_type_offset);
 		}
 
+		// 将doc_count写入，doc_count为当前sstable中的doc个数
+		util::PutFixed(offset_buffer, static_cast<uint32_t>(doc_id_list.size()));
+
 		writer->append(offset_buffer.data(), offset_buffer.size());
 	}
-
-	// 生成SSTable文件路径
-	std::string DocumentSSTableBuilder::GenerateSSTableFilePath(
-		std::shared_ptr<DocumentShard> shard,
-		const DocumentCollectionManager& collection_manager,
-		std::shared_ptr<Options> options)
-	{
-		// 获取集合名称
-		auto collection = collection_manager.get_collection(shard->collection_id);
-		std::string collection_name = collection ? collection->name : "unknown";
-
-		// 创建存储目录
-		std::string base_dir = options->STORAGE_DIR + "/docs_sstables";
-		std::filesystem::create_directories(base_dir);
-
-		// 获取毫秒级时间戳
-		auto now = std::chrono::system_clock::now();
-		auto duration = now.time_since_epoch();
-		auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
-
-		// 生成文件名：collection_name_shard_id_level_timestamp.sst
-		std::stringstream ss;
-		ss << base_dir << "/" << collection_name << "_"
-		   << shard->shard_id << "_0_" << milliseconds << ".sst";
-
-		return ss.str();
-	}
-}

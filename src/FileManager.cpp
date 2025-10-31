@@ -17,81 +17,80 @@ namespace BACH {
 		int16_t file_id;
 		friend bool operator < (SingelDocInformation a, SingelDocInformation b)
 		{
+			if (a.doc_id == b.doc_id) {
+				return a.file_id < b.file_id;
+			}
 			return a.doc_id > b.doc_id;
 		}
 	};
 
 	//把多个文件归并后生成一个新的文件，然后生成新的Version并将current_version指向这个新的version，然后旧的version如果ref为0就删除这个version并将这个version对应的文件的ref减1，如果文件ref为0则物理删除
-	// VersionEdit* FileManager::MergeSSTable(Compaction& compaction) - Commented out due to SSTableParser dependency
-	/*
+	//合并多个sstable，对每个文件依次读取树结构，然后通过先判断是否为同一个doc_id，如果是同一个doc_id，则进行树归并。
 	VersionEdit* FileManager::MergeSSTable(Compaction& compaction) {
-		std::vector<SSTableParser> parsers;
+		std::vector<DocumentSSTableParser> parsers;
 		std::vector<int16_t> file_ids;
 		for (auto& file : compaction.file_list)
 		{
 			auto reader = db->ReaderCaches->find(file);
-			parsers.emplace_back(compaction.label_id,
-				reader, db->options);
+			parsers.emplace_back(reader, db->options, db->CollectionSchema);
 			if (file->level == compaction.target_level)
 				file_ids.push_back(-db->options->FILE_MERGE_NUM - 10 + file->file_id);
 			else
 				file_ids.push_back(file->file_id + 1);
 		}
 
-		edge_num_t new_file_edge_num = 0;
-		std::priority_queue<SingelEdgeInformation> q;
-		vertex_t new_file_src_begin = compaction.vertex_id_b;
+		std::priority_queue<SingelDocInformation> q;
+		uint64_t new_sstable_doc_msg_list_offset = 0;
+		uint64_t new_sstable_doc_tree_structure_offset = 0;
+		uint64_t new_sstable_doc_metadata_offset = 0;
+		uint64_t new_sstable_doc_columnar_data_offset = 0;
+		uint64_t new_sstable_doc_mask_offset = 0;
+		uint64_t new_sstable_doc_feature_offset = 0;
 		for (size_t i = 0; i < parsers.size(); i++)
 		{
-			new_file_edge_num += parsers[i].GetEdgeNum();
-			if (parsers[i].GetFirstEdge())
-			{
-				q.push(SingelEdgeInformation{ parsers[i].GetNowEdgeSrc(), parsers[i].GetNowEdgeDst(), parsers[i].GetNowEdgeProp(), (size_t)i, file_ids[i] });
+			if(parsers[i].getNextDocMsg()) {
+				q.push(SingelDocInformation(parsers[i].getNowDocId(), (size_t)i, file_ids[i]));
 			}
+			new_sstable_doc_msg_list_offset += parsers[i].getDocMsgListOffset();
+			new_sstable_doc_tree_structure_offset += parsers[i].getTreeStructureOffset();
+			new_sstable_doc_metadata_offset += parsers[i].getMetadataOffset();
+			new_sstable_doc_columnar_data_offset += parsers[i].getColumnarDataOffset();
+			new_sstable_doc_mask_offset += parsers[i].getMaskOffset();
+			new_sstable_doc_feature_offset += parsers[i].getFeatureOffset();
 		}
 		auto label_id = compaction.label_id;
 		auto file_id = compaction.file_id;
 		auto temp_file_metadata = new FileMetaData(label_id,
-			compaction.target_level, compaction.vertex_id_b,
-			file_id, db->Labels->GetEdgeLabel(label_id));
+			compaction.target_level, compaction.doc_id_b,
+			file_id, db->Labels->GetLabelName(label_id));
 		std::string file_name = temp_file_metadata->file_name;
-		auto fw = std::make_shared<FileWriter>(db->options->STORAGE_DIR + "/"
-			+ file_name);
+		auto fw = std::make_shared<FileWriter>(db->options->STORAGE_DIR + "/" + file_name);
 		auto sst_builder = new SSTableBuilder(fw, db->options);
 		// 归并
-		// 归并的时候如果碰到两个或者多个相同的边，只保留file_id最大的边；墓碑标记不能消掉，除非新生成的文件在最后一层了
-		vertex_t now_src_vertex_id = new_file_src_begin;
-		edge_num_t already_written_in_edge_num = 0;
-		vertex_t last_src_id = -1, last_dst_id = -1;
-		while (already_written_in_edge_num < new_file_edge_num) {
-			SingelEdgeInformation tmp = q.top();
+		// 归并如果碰到两个或者多个相同的doc_id，进行树归并，树归并时当某个字段在多个相同的doc_id中都存在时则按照file_id最大的doc_id的值为准；墓碑标记不能消掉，除非新生成的文件在最后一层
+		while (!q.empty()) {
+			vector<size_t> parser_ids;
+			auto doc = q.top();
+			parser_ids.push_back(doc.parser_id);
 			q.pop();
-			while (tmp.src_id != now_src_vertex_id) {
-				sst_builder->ArrangeCurrentSrcInfo();
-				now_src_vertex_id++;
+			while (!q.empty() && doc.doc_id == q.top().doc_id) {
+				parser_ids.push_back(q.top().parser_id);
+				q.pop();
 			}
-			if (last_src_id != tmp.src_id || last_dst_id != tmp.dst_id) {
-				sst_builder->AddEdge(tmp.src_id, tmp.dst_id, tmp.prop);
-				last_src_id = tmp.src_id;
-				last_dst_id = tmp.dst_id;
+			// 进行树归并
+			for (auto& parser_id : parser_ids) {
+				parsers[parser_id].getNowDocTreeStructure();
+				parsers[parser_id].getNowDocMetaData();
 			}
-			already_written_in_edge_num++;
-			if (!parsers[tmp.parser_id].GetNextEdge())
-			{
-				continue;
+			
+			
+
+			for (auto& parser_id : parser_ids) {
+				parsers[parser_id].getNextDocMsg();
+				q.push(SingelDocInformation(parsers[parser_id].getNowDocId(), (size_t)parser_id, file_ids[parser_id]));
 			}
-			q.push(SingelEdgeInformation{
-				parsers[tmp.parser_id].GetNowEdgeSrc(),
-				parsers[tmp.parser_id].GetNowEdgeDst(),
-				parsers[tmp.parser_id].GetNowEdgeProp(),
-				tmp.parser_id,
-				file_ids[tmp.parser_id]
-				});
 		}
-		//while (now_src_vertex_id != new_file_src_end) {
-		//	sst_builder->ArrangeCurrentSrcInfo();
-		//	now_src_vertex_id++;
-		//}
+
 		sst_builder->ArrangeCurrentSrcInfo();
 		sst_builder->SetSrcRange(new_file_src_begin, now_src_vertex_id);
 		temp_file_metadata->filter = sst_builder->ArrangeSSTableInfo();
@@ -107,7 +106,6 @@ namespace BACH {
 		}
 		return edit;
 	}
-	*/
 	idx_t FileManager::GetFileID(
 		label_t label, idx_t level, vertex_t src_b)
 	{

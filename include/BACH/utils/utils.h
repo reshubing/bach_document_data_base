@@ -74,11 +74,11 @@ namespace BACH
 		}
 
 		inline std::string BuildSSTPath(std::string_view label,
-			uint32_t level, vertex_t first_vertex, idx_t id)
+			uint32_t level, doc_id_t doc_id_b, idx_t id)
 		{
 			return static_cast<std::string>(label) + "_"
 				+ std::to_string(level) + "_"
-				+ std::to_string(first_vertex) + "_"
+				+ std::to_string(doc_id_b) + "_"
 				+ std::to_string(id) + ".sst";
 		}
 		inline idx_t GetFileIdBySSTPath(std::string sst_path)
