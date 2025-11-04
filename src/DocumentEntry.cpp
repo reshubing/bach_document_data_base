@@ -69,7 +69,6 @@ namespace BACH
 		const auto& subtree_a = json_tree[a];
 		const auto& subtree_b = json_tree[b];
 
-		// 比较子树长度
 		size_t min_size = std::min(subtree_a.size(), subtree_b.size());
 		for (size_t i = 0; i < min_size; ++i) {
 			uint16_t child_a = subtree_a[i];

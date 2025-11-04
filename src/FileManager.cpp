@@ -1,8 +1,19 @@
 #include "BACH/sstable/FileManager.h"
 #include "BACH/db/DB.h"
+#include <variant>
+#include <queue>
+#include <vector>
 
 namespace BACH {
 	FileManager::FileManager(DB* _db) :db(_db) {}
+
+	using FieldValue = std::variant<
+		int32_t,         // FieldType::INT32
+		int64_t,         // FieldType::INT64
+		double,          // FieldType::DOUBLE
+		bool,            // FieldType::BOOL
+		std::string      // FieldType::STRING, FieldType::ARRAY, FieldType::BINARY
+	>;
 
 	void FileManager::AddCompaction(Compaction& compaction)
 	{
@@ -46,6 +57,7 @@ namespace BACH {
 		uint64_t new_sstable_doc_columnar_data_offset = 0;
 		uint64_t new_sstable_doc_mask_offset = 0;
 		uint64_t new_sstable_doc_feature_offset = 0;
+		std::vector<uint64_t>new_sstable_field_type_offset_list;
 		for (size_t i = 0; i < parsers.size(); i++)
 		{
 			if(parsers[i].getNextDocMsg()) {
@@ -57,6 +69,14 @@ namespace BACH {
 			new_sstable_doc_columnar_data_offset += parsers[i].getColumnarDataOffset();
 			new_sstable_doc_mask_offset += parsers[i].getMaskOffset();
 			new_sstable_doc_feature_offset += parsers[i].getFeatureOffset();
+			for (size_t j = 0; j < schema->fields.size(); j++) {
+				if (i == 0) {
+					new_sstable_field_type_offset_list.push_back(parsers[i].field_type_offset_list[j]);
+				}
+				else{
+					new_sstable_field_type_offset_list[j] += parsers[i].field_type_offset_list[j];
+				}
+			}
 		}
 		auto label_id = compaction.label_id;
 		auto file_id = compaction.file_id;
@@ -82,7 +102,9 @@ namespace BACH {
 				parsers[parser_id].getNowDocTreeStructure();
 				parsers[parser_id].getNowDocMetaData();
 			}
-			
+			vector<bool> is_continue_to_merge(parser_ids.size(), true);
+			vector<size_t> tree_structure_index(parser_ids.size(), 0);
+			merging_tree(parsers, file_ids, parser_ids, is_continue_to_merge, tree_structure_index);
 			
 
 			for (auto& parser_id : parser_ids) {
@@ -117,5 +139,99 @@ namespace BACH {
 		if (FileNumList[label][level].size() <= x)
 			FileNumList[label][level].resize(x + 1, 0);
 		return FileNumList[label][level][x]++;
+	}
+
+
+	struct TreePointInformation {
+		size_t field_type;
+		size_t parser_id;
+		FieldValue value;
+
+		friend bool operator< (const TreePointInformation& a, const TreePointInformation& b) {
+			if (a.field_type != b.field_type) {
+				return a.field_type < b.field_type;
+			}
+
+			// field_type相同，使用std::visit比较 value
+			return std::visit([](auto&& arg_a, auto&& arg_b) -> bool {
+				using T = std::decay_t<decltype(arg_a)>;
+				if constexpr (std::is_arithmetic_v<T> || std::is_same_v<T, bool>) {
+					return arg_a < arg_b;
+				} else if constexpr (std::is_same_v<T, std::string>) {
+					return arg_a < arg_b;
+				} else {
+					// fallback: 按variant index比较
+					return a.value.index() < b.value.index();
+				}
+			}, a.value, b.value);
+		}
+	};
+	// is_continue_to_merge用于当前对应的parser_id是否继续进行树合并;parser_ids用于记录当前需要进行树合并的parser_id(parser_id即为parsers的index);tree_structure_index用于记录当前树结构遍历到哪里了
+	void merging_tree(vector<DocumentSSTableParser>& parsers, vector<int16_t>& file_ids, vector<size_t>& parser_ids, vector<bool>& is_continue_to_merge, vector<size_t>& tree_structure_index) {
+		std::priority_queue<TreePointInformation> q;
+		std::vector<uint16_t> counts; 
+		counts.resize(parser_ids.size(), 0);
+		for (int i = 0; i < is_continue_to_merge.size(); i++) {
+			if (is_continue_to_merge[i]) {
+				auto now_doc_metadata_field_index = parsers[parser_ids[i]].now_doc_metadata[tree_structure_index[i]].first;
+				counts[i] = now_doc_metadata_field_index;
+
+				auto field_type = schema->fields[now_doc_metadata_field_index].type;
+				// 获取FieldValue
+				FieldValue field_val = createFieldValue(parsers[parser_ids[i]], now_doc_metadata_field_index, field_type);
+
+				// 创建TreePointInformation
+				TreePointInformation info{
+					now_doc_metadata_field_index,         // field_index
+					parser_ids[i],                       // parser_id
+					field_val                            // value
+				};
+
+				q.push(info);
+
+				is_continue_to_merge[i] = false;
+			}
+		}
+		while (!q.empty()) {
+			auto info = q.top();
+			q.pop();
+			auto field_val = info.value;
+			auto field_index = info.field_index;
+			auto parser_id = info.parser_id;
+			vector<size_t> choose_parser_ids;
+			is_continue_to_merge[parser_id] = true;
+
+			choose_parser_ids.push_back(parser_id);
+			while (!q.empty() && info.field_index == q.top().field_index && info.value == q.top().value) {
+				is_continue_to_merge[q.top().parser_id] = true;
+				choose_parser_ids.push_back(q.top().parser_id);
+				q.pop();
+			}
+			for (auto& choose_parser_id : choose_parser_ids) {
+				merging_tree_field
+			}
+
+			
+		}
+	}
+
+	FieldValue createFieldValue(DocumentSSTableParser& parser, size_t field_idx, FieldType field_type) {
+		switch (field_type) {
+			case FieldType::INT32:
+				return parser.getNowFieldValue<int32_t>(field_idx);
+			case FieldType::INT64:
+				return parser.getNowFieldValue<int64_t>(field_idx);
+			case FieldType::DOUBLE:
+				return parser.getNowFieldValue<double>(field_idx);
+			case FieldType::BOOL:
+				return parser.getNowFieldValue<bool>(field_idx);
+			case FieldType::STRING:
+			case FieldType::ARRAY:
+			case FieldType::BINARY:
+				return parser.getNowFieldValue<std::string>(field_idx);
+			case FieldType::NIL:
+			default:
+				return std::string{""};
+		}
 	}
 }

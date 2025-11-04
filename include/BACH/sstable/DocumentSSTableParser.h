@@ -18,7 +18,7 @@ namespace BACH
 	class DocumentSSTableParser
 	{
 	public:
-		DocumentSSTableParser(std::shared_ptr<FileReader> _fileReader, std::shared_ptr<Options> _options, std::shared_ptr<CollectionSchema> schema);
+		DocumentSSTableParser(std::shared_ptr<FileReader> fileReader, std::shared_ptr<Options> options, std::shared_ptr<CollectionSchema> schema);
 		~DocumentSSTableParser() = default;
 
 		/**

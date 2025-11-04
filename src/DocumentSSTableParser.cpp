@@ -4,9 +4,9 @@
 
 namespace BACH
 {
-	DocumentSSTableParser::DocumentSSTableParser(std::shared_ptr<FileReader> _fileReader, std::shared_ptr<Options> _options, std::shared_ptr<CollectionSchema> schema) :
-		reader(_fileReader),
-		options(_options),
+	DocumentSSTableParser::DocumentSSTableParser(std::shared_ptr<FileReader> fileReader, std::shared_ptr<Options> options, std::shared_ptr<CollectionSchema> schema) :
+		reader(fileReader),
+		options(options),
 		schema(schema),
 		doc_id_begin(0),
 		doc_id_end(0),
