@@ -125,6 +125,7 @@ namespace BACH
 
 			tree_structure_now_pos++;
 		}
+		now_doc_tree_structure_index = 0;
 
 		return true;
 	}

@@ -35,6 +35,8 @@ namespace BACH
 		std::vector<size_t> pre;  // 嵌套关系，pre[i] 是字段i的父字段索引，SIZE_MAX 表示根级
         std::vector<bool> is_nested_primary;  // 是否为嵌套内主键字段
 		std::vector<uint8_t> high;  // 记录树高，high[i] 是字段i的树深度
+		std::vector<bool> is_leaf;  // 是否为叶子节点，is_leaf[i] 是字段i是否为叶子节点
+		std::vector<bool> is_filter_field;  // 是否为过滤字段，is_filter_field[i] 是字段i是否为过滤字段
 		
 		CollectionSchema() : fields(), primary_key_fields(), field_index(), pre(), is_nested_primary(), high() {}
 		CollectionSchema(std::vector<FieldDefinition> fields, std::vector<std::string> primary_key_fields, std::unordered_map<std::string, size_t> field_index, std::vector<size_t> pre, std::vector<bool> is_nested_primary, std::vector<size_t> high) : fields(fields), primary_key_fields(primary_key_fields), field_index(field_index), pre(pre), is_nested_primary(is_nested_primary), high(high) {}	

@@ -10,22 +10,17 @@ namespace BACH
 {
 	// 文档数据库类型定义
 	using doc_id_t = uint64_t;           // 文档ID
-	using collection_id_t = uint16_t;    // 集合ID
+	using collection_id_t = uint16_t;    // 集合labelID
 	using document_t = std::string;      // 文档内容(JSON字符串)
 	using shard_id_t = uint32_t;         // 分片ID
 
 	// 主键值类型（复合主键使用|分隔的字符串形式）
 	using PrimaryKeyValue = std::string;
 
-	using label_t = uint16_t;
-	using vertex_t = uint32_t;
-	using vertex_num_t = uint32_t;
-	using vertex_pair_t = uint64_t;
-	using edge_t = uint32_t;
-	using edge_num_t = uint32_t;
-	using edge_len_t = uint32_t;
-	using vertex_edge_pair_t = uint64_t;
-	using edge_property_t = double_t;
+	using sstable_offset_t = uint64_t;
+	using tree_structure_t = uint16_t;
+	using field_type_t = uint16_t;
+	using field_value_pos_in_columnar_data_t = uint16_t;
 	using idx_t = uint32_t;
 	using time_t = uint64_t;
 	using filter_t = uint64_t;

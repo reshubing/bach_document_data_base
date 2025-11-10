@@ -143,6 +143,7 @@ namespace BACH
 		size_t tree_structure_buffer_len;
 		size_t tree_structure_now_pos;
 		std::vector<uint16_t> now_doc_tree_structure;
+		size_t now_doc_tree_structure_index; // 用来指示当前now_doc_tree_structure遍历到了哪里，每次获取now_doc_tree_structure都会将这个赋值为0
 
 		// 元数据缓冲区
 		std::string metadata_read_buffer;
