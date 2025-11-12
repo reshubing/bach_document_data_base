@@ -64,12 +64,9 @@ namespace BACH
 		// 行构建和写入
 		void buildAndWriteRows();
 		uint64_t getCurrentFileOffset();
-		void writeDocIdLists();
 		std::string buildTreeStructureRow();
-		std::string buildMetadataRow();
 		std::string buildColumnarDataRow();
-		std::string buildMaskRow();
-		std::string buildFeatureRow();
+		void writeDocIdLists();
 		void writeRow(const std::string& row_data);
 		void writeOffsetsAtEnd();
 
@@ -80,28 +77,22 @@ namespace BACH
 	private:
 		std::shared_ptr<FileWriter> writer;
 		std::shared_ptr<Options> options;
-		std::shared_ptr<CollectionSchema> document_schema_;
+		std::shared_ptr<CollectionSchema> document_schema;
 
 		// 文档范围
-		doc_id_t doc_id_begin_;
-		doc_id_t doc_id_end_;
+		doc_id_t doc_id_begin;
+		doc_id_t doc_id_end;
 
 		// 各行在文件中的offset
-		// uint64_t doc_id_list_offset_; // doc_id_list的索引,永远是0
-		uint64_t tree_structure_offset_; // csr行的索引
-		uint64_t metadata_offset_; // csr行对应的data存放行的索引
-		uint64_t columnar_data_offset_; // 列式数据行的索引
-		uint64_t mask_offset_; // mask行的索引
-		uint64_t feature_offset_; // feature行的索引
+		// uint64_t tree_structure_offset; // csr行的索引,永远是0
+		uint64_t columnar_data_offset; // 列式数据行的索引
+		uint64_t columnar_data_offset_list_offset; // 列式数据行的索引列表的索引
+		uint64_t doc_id_list_offset; // doc_id_list的索引
 
 		// 文档数据
-		//singel_json_field_type_and_pos_in_columnar_data_与csr_list对齐 （行存）
-		//mask_list与document_field_data_、document_field_type_count_对齐 （列存）
-		//document_field_data_指示列存元素存放在singel_json_field_type_and_pos_in_columnar_data_中的位置
-		//document_field_type_count_对document_field_data_进行计数，count指示对应字段的列存元素个数，这两个vector.size()为schema中的字段个数
-		std::vector<uint16_t> document_field_type_count_; // 文档字段类型的字段数据计数
-		std::vector<std::pair<std::string, std::string>> document_field_data_; // 文档的字段数据
-		std::vector<std::pair<uint16_t, uint16_t>> singel_json_field_type_and_pos_in_columnar_data_; // first为字段类型,second为字段在列式数据中的位置,与memorymanager中的doc_pool对齐的
+		std::vector<uint16_t> field_type_count; // 文档字段类型的字段数据计数
+		std::vector<std::pair<std::string, std::string>> document_field_data; // 文档的字段数据
+		std::vector<std::pair<uint16_t, uint16_t>> singel_json_field_type_and_pos_in_columnar_data; // first为字段类型,second为字段在列式数据中的位置,与memorymanager中的doc_pool对齐的
 
 		// CSR数据
 		std::vector<uint16_t> csr_list;
@@ -120,6 +111,6 @@ namespace BACH
 		std::vector<uint16_t> doc_offset_list; // 用于记录doc_id_list中每个doc_id在csr、singel_json_field_type_and_pos_in_columnar_data_（csr、singel_json_field_type_and_pos_in_columnar_data_是对齐的）中的位置，位置为[doc[i-1],doc[i])
 
 		// 记录列存数据的每类字段的offset，第i个字段的区间为[field_type_offset_list[i-1],field_type_offset_list[i])
-		std::vector<uint64_t> field_type_offset_list;
+		std::vector<sstable_offset_t> field_type_offset_list;
 	};
 }

@@ -9,37 +9,33 @@ namespace BACH
 	DocumentSSTableBuilder::DocumentSSTableBuilder(std::shared_ptr<FileWriter> _fileWriter, std::shared_ptr<Options> _options) :
 		writer(_fileWriter),
 		options(_options),
-		document_schema_(nullptr),
-		doc_id_begin_(0),
-		doc_id_end_(0),
-		// doc_id_list_offset_(0),
-		tree_structure_offset_(0),
-		metadata_offset_(0),
-		columnar_data_offset_(0),
-		mask_offset_(0),
-		feature_offset_(0)
+		document_schema(nullptr),
+		doc_id_begin(0),
+		doc_id_end(0),
+		doc_id_list_offset(0),
+		columnar_data_offset(0)
 	{
 	}
 
 	void DocumentSSTableBuilder::SetSchema(std::shared_ptr<CollectionSchema> schema)
 	{
-		document_schema_ = schema;
-		document_field_type_count_.resize(schema->fields.size(), 0);
-		document_field_data_.resize(schema->fields.size());
+		document_schema = schema;
+		field_type_count.resize(schema->fields.size(), 0);
+		document_field_data.resize(schema->fields.size());
 		mask_list.resize(schema->fields.size());
 
 	}
 
 	void DocumentSSTableBuilder::SetDocIdRange(doc_id_t doc_id_begin, doc_id_t doc_id_end)
 	{
-		doc_id_begin_ = doc_id_begin;
-		doc_id_end_ = doc_id_end;
+		doc_id_begin = doc_id_begin;
+		doc_id_end = doc_id_end;
 	}
 
 	void DocumentSSTableBuilder::AddDocument(const DocumentEntry& entry)
 	{
 		// 使用schema信息初始化字段数据列表
-		if (!current_schema_) {
+		if (!current_schema) {
 			throw std::runtime_error("Schema not set for DocumentSSTableBuilder");
 		}
 
@@ -111,7 +107,7 @@ namespace BACH
 					break;
 			}
 
-			singel_json_field_type_and_pos_in_columnar_data_.push_back(std::make_pair(field_id, document_field_type_count_[field_id]++));
+			singel_json_field_type_and_pos_in_columnar_data_.push_back(std::make_pair(field_id, field_type_count[field_id]++));
 
 			// 计算LCA	
 			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) {
@@ -228,80 +224,50 @@ namespace BACH
 		return writer->getCurrentOffset();
 	}
 
-	// 写入doc_id_list和doc_offset_list
-	void DocumentSSTableBuilder::writeDocIdLists()
-	{
-		std::string buffer;
-
-		// 记录doc_id_list的大小
-		uint32_t doc_id_count = static_cast<uint32_t>(doc_id_list.size());
-		// doc_id_count会写到文件最后
-
-		// 写入doc_id_list和doc_offset_list，按照(doc_id[i], doc_offset[i])对挨着写
-		for (size_t i = 0; i < doc_id_count; i++) {
-			util::PutFixed(buffer, doc_id_list[i]);
-			util::PutFixed(buffer, doc_offset_list[i]);
-		}
-
-		// 直接写入文件
-		writer->append(buffer.data(), buffer.size());
-	}
+	/* sstable数据格式
+		part1: tree_structure, （tree_csr,field_type,field_value_pos_in_columnar_data）三元组形式的list  对doc的json树结构进行行存
+		part2: field_k_columnar_data, field_k_mask     对json的每个字段的数据和掩码进行列存
+		part3: (doc_id, doc_offset)  list，存储当前sstable每个doc的id和其在part1中的位置 
+		part4: (field_count, field_offset)  list，存储当前sstable每个字段的个数和其在part2中的位置
+		part5: part1, part2, part3, part4的offset + doc_count
+	*/
 
 	// 构建并写入数据
 	void DocumentSSTableBuilder::buildAndWriteRows()
 	{
-		// 1. 先落盘doc_id_list和doc_offset_list，记录offset
-		// doc_id_list_offset_ = getCurrentFileOffset(); // 永远是0
-		writeDocIdLists();
 
-		// 2. 落盘TreeStructure行，也就是csr_list
-		tree_structure_offset_ = getCurrentFileOffset();
+		// 1. 落盘tree_structure行，part1
+		// tree_structure_offset = getCurrentFileOffset();
 		writeRow(buildTreeStructureRow());
 
-		// 3. 落盘MetadataRow行，也就是single_json_field_type_and_pos_in_columnar_data_
-		metadata_offset_ = getCurrentFileOffset();
-		writeRow(buildMetadataRow());
+		// 2. 落盘字段的列存数据和掩码
+		columnar_data_offset = getCurrentFileOffset();
+		writeRow((buildColumnarDataRow()));
 
-		// 4. 落盘ColumnarData行，也就是document_field_data_（pair的两个字符串挨着落盘）
-		columnar_data_offset_ = getCurrentFileOffset();
-		writeRow(buildColumnarDataRow());
+		// 3. 落盘doc_id_list行
+		doc_id_list_offset = getCurrentFileOffset();
+		writeDocIdLists();
 
-		// 5. 落盘Mask行，直接落盘mask_list
-		mask_offset_ = getCurrentFileOffset();
-		writeRow(buildMaskRow());
+		// 4. 落盘列存数据的offset
+		columnar_data_offset_list_offset = getCurrentFileOffset();
+		writeRow(buildColumnarDataOffsetListRow());
 
-		// 6. FeatureRow现在没有，但是记录offset，做个todo
-		feature_offset_ = getCurrentFileOffset();
-		writeRow(buildFeatureRow()); // 这个函数里会记录TODO
-
-		// 7. 在文件最后把各行的offset都写上，包括doc_id_list的offset
+		// 5. 在文件最后把各行的offset都写上，并写入doc_count
 		writeOffsetsAtEnd();
 	}
 
 	// 构建树状结构存储行
 	std::string DocumentSSTableBuilder::buildTreeStructureRow()
 	{
-		std::string tree_row;
+		std::string tree_structure_string;
 		
-		for (uint16_t csr : csr_list) {
-			util::PutFixed(tree_row, csr);
+		for (size_t i = 0; i < csr_list.size(); i++) {
+			util::PutFixed(tree_structure_string, csr_list[i]);
+			util::PutFixed(tree_structure_string, singel_json_field_type_and_pos_in_columnar_data_[i].first);
+			util::PutFixed(tree_structure_string, singel_json_field_type_and_pos_in_columnar_data_[i].second);
 		}
 
-		return tree_row;
-	}
-
-	// 构建字段元数据行
-	std::string DocumentSSTableBuilder::buildMetadataRow()
-	{
-		std::string metadata_row;
-
-		// 写入single_json_field_type_and_pos_in_columnar_data_
-		for (const auto& pair : singel_json_field_type_and_pos_in_columnar_data_) {
-			util::PutFixed(metadata_row, pair.first);  // field_type
-			util::PutFixed(metadata_row, pair.second); // pos_in_columnar_data
-		}
-
-		return metadata_row;
+		return tree_structure_string;
 	}
 
 	// 构建列式数据存储行
@@ -310,12 +276,35 @@ namespace BACH
 		std::string columnar_row;
 
 		// 先写入每个列存字段的数据个数，再写入每个字段的数据，pair的两个字符串挨着落盘(变长,first为offset,second为data;定长,first为空，second为data)
-		for (auto& field_pair : document_field_data_) {
+		// 再写入这个字段对应的mask
+		for (size_t i = 0; i < document_field_data_.size(); i++) {
 			// 直接写入第一个字符串（offset信息）
-			util::PutFixed(columnar_row, field_pair.first);
+			util::PutFixed(columnar_row, document_field_data_[i].first);
 
 			// 直接写入第二个字符串（实际数据）
-			util::PutFixed(columnar_row, field_pair.second);
+			util::PutFixed(columnar_row, document_field_data_[i].second);
+
+			// 写入这个字段对应的mask
+			uint8_t x = 0; // 用于将mask转成bitmap,每个char存8个mask，所以x每到8则写入一个char,同时x清空
+			int count = 0;
+			for (uint8_t k = 0; k < schema->high[i]; k++) {
+				for (size_t j = 0; j < mask_list[i].size(); j++) {
+					x |= (mask_list[i][j] == k);
+					count++;
+					if (count == 8) {
+						util::PutFixed(columnar_row, x);
+						x = 0;
+						count = 0;
+					}
+					else {
+						x <<= 1;
+					}
+				}
+			}
+			if(count != 0) {
+				x <<= 7 - count;
+				util::PutFixed(columnar_row, x);
+			}
 
 			field_type_offset_list.push_back(columnar_row.size());
 		}
@@ -323,34 +312,32 @@ namespace BACH
 		return columnar_row;
 	}
 
-	// 构建字段掩码行
-	std::string DocumentSSTableBuilder::buildMaskRow()
+	// 写入doc_id_list和doc_offset_list
+	void DocumentSSTableBuilder::writeDocIdLists()
 	{
-		std::string mask_row;
+		std::string buffer;
 
-		// 根据mask_list生成掩码，｜字段1对高度0的掩码｜字段1对高度1的掩码｜...｜字段1对高度high[1]-1的掩码｜字段2对高度0的掩码｜字段2对高度1的掩码｜...｜字段2对高度high[2]-1的掩码｜...｜字段i对高度0的掩码｜字段i对高度1的掩码｜...｜字段i对高度high[i]-1的掩码｜
-		for (int i = 0; i < mask_list.size(); i++) {
-			for (uint8_t j = 0; j < mask_list[i].size(); j++) {
-				for (uint8_t k = 0; k < schema->high[i]; k++) {
-					if (k == mask_list[i][j]) {
-						util::PutFixed(mask_row, '1');
-					} else {
-						util::PutFixed(mask_row, '0');
-					}
-				}
-			}
+		// 写入doc_id_list和doc_offset_list，按照(doc_id[i], doc_offset[i])对挨着写
+		for (size_t i = 0; i < doc_id_list.size(); i++) {
+			util::PutFixed(buffer, doc_id_list[i]);
+			util::PutFixed(buffer, doc_offset_list[i]);
 		}
 
-		return mask_row;
+		// 直接写入文件
+		writer->append(buffer.data(), buffer.size());
 	}
 
-	// 构建字段特征行（TODO）
-	std::string DocumentSSTableBuilder::buildFeatureRow()
+	// 写入列存数据的offset_list
+	std::string DocumentSSTableBuilder::buildColumnarDataOffsetListRow()
 	{
-		std::string feature_row;
-		// TODO: 实现字段特征统计，暂时写入空数据
-
-		return feature_row;
+		std::string columnar_data_offset_list_row;
+		// 写入每个列存字段的数据个数,例如整个文件经过列存后，字段k的数据个数为field_type_count[k]
+		// 写入每个列存字段的offset,例如字段k的文件存放位置则为[columnar_data_offset_ + field_type_offset_list[k-1],columnar_data_offset_ + field_type_offset_list[k])	
+		for (size_t i = 0; i < field_type_offset_list.size(); i++) {
+			util::PutFixed(columnar_data_offset_list_row, field_type_count[i]);
+			util::PutFixed(columnar_data_offset_list_row, field_type_offset_list[i]);
+		}
+		return columnar_data_offset_list_row;
 	}
 
 	// 写入一行数据
@@ -365,22 +352,9 @@ namespace BACH
 		std::string offset_buffer;
 
 		// 写入各行的offset
-		// util::PutFixed(offset_buffer, doc_id_list_offset_); // doc_id_list_offset_一定是0
-		util::PutFixed(offset_buffer, tree_structure_offset_);
-		util::PutFixed(offset_buffer, metadata_offset_);
-		util::PutFixed(offset_buffer, columnar_data_offset_);
-		util::PutFixed(offset_buffer, mask_offset_);
-		util::PutFixed(offset_buffer, feature_offset_);
-
-		// 写入每个列存字段的数据个数,例如整个文件经过列存后，字段k的数据个数为document_field_type_count_[k]
-		for (auto& document_field_count : document_field_type_count_) {
-			util::PutFixed(offset_buffer, document_field_count);
-		}
-
-		// 写入每个列存字段的offset,例如字段k的文件存放位置则为[columnar_data_offset_ + field_type_offset_list[k-1],columnar_data_offset_ + field_type_offset_list[k])
-		for (auto& field_type_offset : field_type_offset_list) {
-			util::PutFixed(offset_buffer, field_type_offset);
-		}
+		util::PutFixed(offset_buffer, columnar_data_offset);
+		util::PutFixed(offset_buffer, doc_id_list_offset);
+		util::PutFixed(offset_buffer, columnar_data_offset_list_offset);
 
 		// 将doc_count写入，doc_count为当前sstable中的doc个数
 		util::PutFixed(offset_buffer, static_cast<uint32_t>(doc_id_list.size()));
