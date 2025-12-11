@@ -171,9 +171,6 @@ namespace BACH
 
 		builder.SetDocIdRange(min_doc_id, max_doc_id);
 
-
-		// todo() 	排序要和AddDocument分开
-
 		// 逐个添加文档
 		for (auto& doc_pair : *shard->doc_id2pool_index) {
 			doc_id_t doc_id = doc_pair.first;
@@ -186,15 +183,9 @@ namespace BACH
 			builder.AddDocument(entry);
 		}
 
-		// 整理当前文档信息
-		builder.ArrangeCurrentDocInfo();
+		builder.buildAndWriteRows();
 
-		// 整理SSTable信息
-		builder.ArrangeSSTableInfo();
-
-		// 完成构建并刷新到磁盘
-		builder.Finish();
-
+		temp_file_metadata->filter = builder.GetSSTableDocBitmap();
 		
 	}
 }

@@ -30,6 +30,7 @@ namespace BACH
 		Labels = std::make_unique<LabelManager>();
 		Memtable = std::make_unique<MemoryManager>(this);
 		Files = std::make_unique<FileManager>(this);
+		DocCollectionManager = std::make_unique<DocumentCollectionManager>();
 		for (idx_t i = 0; i < _options->NUM_OF_COMPACTION_THREAD; ++i)
 		{
 			compact_thread.push_back(std::make_shared<std::thread>(
@@ -64,19 +65,31 @@ namespace BACH
 		return Transaction(MAXTIME, local_epoch_id, this, get_read_version());
 	}
 
-	// label_t DB::AddVertexLabel(std::string label_name)
-	// {
-	// 	Memtable->AddVertexLabel();
-	// 	return Labels->AddVertexLabel(label_name);
-	// }
-	// label_t DB::AddEdgeLabel(std::string edge_label_name,
-	// 	std::string src_label_name, std::string dst_label_name)
-	// {
-	// 	auto x = Labels->AddEdgeLabel(
-	// 		edge_label_name, src_label_name, dst_label_name);
-	// 	Memtable->AddEdgeLabel(std::get<1>(x), std::get<2>(x));
-	// 	return std::get<0>(x);
-	// }
+	collection_id_t DB::AddCollection(const std::string& collection_name, const CollectionSchema& collection_schema)
+	{
+		return DocCollectionManager->add_collection(collection_name, collection_schema);
+	}
+
+	void DB::UpdateCollection(const std::string& collection_name, const CollectionSchema& collection_schema)
+	{
+		DocCollectionManager->update_collection(collection_name, collection_schema);
+	}
+
+	std::shared_ptr<DocumentCollection> DB::GetCollectionByCollectionId(collection_id_t collection_id)
+	{
+		return DocCollectionManager->get_collection(collection_id);
+	}
+
+	std::shared_ptr<DocumentCollection> DB::GetCollectionByCollectionName(const std::string& collection_name)
+	{
+		return DocCollectionManager->get_collection(collection_name);
+	}
+
+	std::vector<std::shared_ptr<DocumentCollection>> DB::GetAllCollectionLabels()
+	{
+		return DocCollectionManager->get_all_collections();
+	}
+
 	void DB::CompactAll(double_t ratio)
 	{
 		if(options->MERGING_STRATEGY != Options::MergingStrategy::LEVELING)
@@ -89,7 +102,7 @@ namespace BACH
 		for (idx_t level = 0; level < options->MAX_LEVEL - 1; level++)
 		{
 			auto v = current_version;
-			for(label_t label = 0; label < v->FileIndex.size(); label++)
+			for(collection_id_t label = 0; label < v->FileIndex.size(); label++)
 			{
 				if(v->FileIndex[label].size() <= level)
 					continue;
@@ -105,14 +118,14 @@ namespace BACH
 				if(bound == 0)
 					continue;
 				for(; idx < j.size() && idx < bound; idx++)
-					if((j[idx]->vertex_id_b - j[last]->vertex_id_b)
+					if((j[idx]->doc_id_b - j[last]->doc_id_b)
 						/ util::ClacFileSize(options, level + 1) != 0)
 					{
 						Compaction x;
 						x.file_id = -1;
 						x.label_id = j[last]->label;
 						x.target_level = j[last]->level + 1;
-						x.vertex_id_b = j[last]->vertex_id_b;
+						x.doc_id_b = j[last]->doc_id_b;
 						for(size_t k = last; k < idx; k++)
 						{
 							j[k]->merging = true;
@@ -121,14 +134,14 @@ namespace BACH
 						Files->CompactionList.push(x);
 						last = idx;
 					}
-				for(; idx < j.size() - 1 && j[idx]->vertex_id_b == j[idx + 1]->vertex_id_b; idx++);
+				for(; idx < j.size() - 1 && j[idx]->doc_id_b == j[idx + 1]->doc_id_b; idx++);
 				if(idx - last > 1)
 				{
 					Compaction x;
 					x.file_id = -1;
 					x.label_id = j[last]->label;
 					x.target_level = j[last]->level + 1;
-					x.vertex_id_b = j[last]->vertex_id_b;
+					x.doc_id_b = j[last]->doc_id_b;
 					for(size_t k = last; k < idx; k++)
 					{
 						j[k]->merging = true;
@@ -150,7 +163,7 @@ namespace BACH
 				{
 					vertex_t last = 0;
 					for(size_t idx = 1; idx < j.size(); idx++)
-						if(j[idx]->vertex_id_b != j[last]->vertex_id_b)
+						if(j[idx]->doc_id_b != j[last]->doc_id_b)
 						{
 							if(idx - last > 1)
 							{
@@ -158,7 +171,7 @@ namespace BACH
 								x.file_id = -1;
 								x.label_id = j[last]->label;
 								x.target_level = j[last]->level;
-								x.vertex_id_b = j[last]->vertex_id_b;
+								x.doc_id_b = j[last]->doc_id_b;
 								for(size_t k = last; k < idx; k++)
 								{
 									j[k]->merging = true;
@@ -174,7 +187,7 @@ namespace BACH
 						x.file_id = -1;
 						x.label_id = j[last]->label;
 						x.target_level = j[last]->level;
-						x.vertex_id_b = j[last]->vertex_id_b;
+						x.doc_id_b = j[last]->doc_id_b;
 						for(size_t k = last; k < j.size(); k++)
 						{
 							j[k]->merging = true;
@@ -205,7 +218,7 @@ namespace BACH
 				VersionEdit* edit;
 				time_t time = 0;
 				x.file_id = Files->GetFileID(
-					x.label_id, x.target_level, x.vertex_id_b);
+					x.label_id, x.target_level, x.doc_id_b);
 				idx_t type = 2;
 				if (x.Persistence != NULL)
 				{
@@ -226,7 +239,7 @@ namespace BACH
 						type = 2;
 						break;
 					case Options::MergingStrategy::ELASTIC:
-						type = Memtable->GetMergeType(x.label_id, x.vertex_id_b, x.target_level);
+						type = Memtable->GetMergeType(x.label_id, x.doc_id_b, x.target_level);
 						break;
 					default:
 						type = 0;
@@ -243,12 +256,12 @@ namespace BACH
 						auto iter = std::lower_bound(
 							current_version->FileIndex[x.label_id][x.target_level].begin(),
 							current_version->FileIndex[x.label_id][x.target_level].end(),
-							std::make_pair(x.vertex_id_b + 1, 0),
+							std::make_pair(x.doc_id_b + 1, 0),
 							FileCompareWithPair);
 						if (iter == current_version->FileIndex[x.label_id][x.target_level].begin())
 							break;
 						iter--;
-						if ((*iter)->vertex_id_b == x.vertex_id_b)
+						if ((*iter)->doc_id_b == x.doc_id_b)
 						{
 							if ((*iter)->merging == false)
 							{
@@ -258,7 +271,7 @@ namespace BACH
 						}
 						break;
 					}
-					// edit = Files->MergeSSTable(x); // Commented out due to SSTableParser dependency
+					edit = Files->MergeSSTable(x);
 				}
 				ProgressVersion(edit, time, x.Persistence, type == 1);
 				delete edit;

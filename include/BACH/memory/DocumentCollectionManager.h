@@ -91,7 +91,7 @@ namespace BACH
 		// 主索引：doc_id → pool_index
 		std::shared_ptr<folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>> doc_id2pool_index;
 
-		// 字段索引：按需创建，field_value → doc_ids
+		// 字段索引：按需创建，field_value → doc_ids，目前未实现相关索引
 		std::unordered_map<std::string, std::shared_ptr<folly::ConcurrentSkipList<std::pair<std::string, std::vector<doc_id_t>>, FieldValueComparator>>> field_indexes;
 
 		std::shared_mutex mutex;
@@ -136,8 +136,10 @@ namespace BACH
 
 	public:
 		// CRUD操作
-		doc_id_t put_document(const document_t& document, time_t now_time);
-		std::shared_ptr<document_t> get_document(doc_id_t doc_id, time_t now_time);
+		doc_id_t add_new_document(const document_t& document, time_t now_time);
+		doc_id_t add_document(DocumentEntry& entry, doc_id_t doc_id, time_t now_time, bool is_new_doc);
+		std::shared_ptr<document_t> get_document_json(doc_id_t doc_id, time_t now_time);
+		std::shared_ptr<DocumentEntry> get_document_entry(doc_id_t doc_id, time_t now_time);
 		void delete_document(const PrimaryKeyValue& primary_key, time_t now_time);
 	};
 

@@ -17,6 +17,13 @@ namespace BACH
 			dst.append((char*)(&val), n);
 		}
 		template<typename T>
+		inline std::string PutFixed(T val)
+		{
+			std::string result;
+			PutFixed(result, val);
+			return result;
+		}
+		template<typename T>
 		inline void DecodeFixed(const char* data, T& val)
 		{
 			val = *(reinterpret_cast<const T*>(data));

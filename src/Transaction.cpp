@@ -24,133 +24,93 @@ namespace BACH
 		}
 	}
 
-	vertex_t Transaction::AddVertex(label_t label)
+	doc_id_t Transaction::AddDocument(collection_id_t collection_id, document_t document)
 	{
 		if (write_epoch == MAXTIME)
 		{
-			return MAXVERTEX;
+			return MAXDOCID;
 		}
-		return db->Memtable->AddVertex(label);
-	}
-	void Transaction::PutVertex(label_t label, vertex_t vertex_id, std::string_view property)
-	{
-		if (write_epoch == MAXTIME)
-		{
-			return;
+		auto collection = db->GetCollectionByCollectionId(collection_id);
+		if (!collection) {
+			std::cerr << "Collection not found: " << collection_id << std::endl;
+			return MAXDOCID;
 		}
-		db->Memtable->PutVertex(label, vertex_id, property);
-	}
-	std::shared_ptr<std::string> Transaction::GetVertex(
-		vertex_t vertex, label_t label)
-	{
-		return db->Memtable->GetVertex(vertex, label, read_epoch);
-	}
-	void Transaction::DelVertex(vertex_t vertex, label_t label)
-	{
-		if (write_epoch == MAXTIME)
-		{
-			return;
-		}
-		db->Memtable->DelVertex(vertex, label, write_epoch);
-	}
-	vertex_t Transaction::GetVertexNum(label_t label)
-	{
-		return db->Memtable->GetVertexNum(label);
+		return collection->add_new_document(document, write_epoch);
 	}
 
-	void Transaction::PutEdge(vertex_t src, vertex_t dst, label_t label,
-		edge_property_t property, bool delete_old)
+	void Transaction::UpdateDocument(collection_id_t collection_id, document_t document, int update_type)
 	{
-		if (write_epoch == MAXTIME)
-		{
+		if (write_epoch == MAXTIME) {
 			return;
 		}
-		//if (db->Memtable->GetVertexDelTime(label, src) < now_epoch)
-		//{
-		//	std::cout<<"add edge from a deleted vertex!\n";
-		//}
-		db->Memtable->PutEdge(src, dst, label, property, write_epoch);
-	}
-	void Transaction::DelEdge(vertex_t src, vertex_t dst, label_t label)
-	{
-		if (write_epoch == MAXTIME)
-		{
+		auto collection = db->GetCollectionByCollectionId(collection_id);
+		if (!collection) {
+			std::cerr << "Collection not found: " << collection_id << std::endl;
 			return;
 		}
-		//if (db->Memtable->GetVertexDelTime(label, src) < now_epoch)
-		//{
-		//	std::cout << "delete edge from a deleted vertex!\n";
-		//}
-		db->Memtable->DelEdge(src, dst, label, write_epoch);
+		DocumentEntry entry(0, document, write_epoch);
+		PrimaryKeyValue primary_key = entry.parse_doc_value(document, schema.get());
+		doc_id_t doc_id = collection->find_doc_id_by_primary_key(primary_key);
+		if (doc_id == 0) {
+			throw std::runtime_error("Document with primary key not found");
+		}
+		// todo() entry的pre_version给做了
+		auto old_document_entry = GetDocument(collection, doc_id, write_epoch);
+		if (old_document_entry == nullptr) {
+			throw std::runtime_error("Document not found");
+		}
+		// todo() 写个entry合并函数，将entry和old_document_entry合并
+		entry->merger_entry();
+		collection->add_document(entry, doc_id, write_epoch, false);
 	}
-	edge_property_t Transaction::GetEdge(
-		vertex_t src, vertex_t dst, label_t label)
+
+	void Transaction::DeleteDocument(collection_id_t collection_id, doc_id_t doc_id)
 	{
-		edge_property_t x = db->Memtable->GetEdge(src, dst, label, read_epoch);
-		if (!std::isnan(x))
-			return x;
-		VersionIterator iter(version, label, src);
-		while (!iter.End())
-		{
-			if (src - iter.GetFile()->vertex_id_b < iter.GetFile()->filter->size())
-				if ((*iter.GetFile()->filter)[src - iter.GetFile()->vertex_id_b])
+		if (write_epoch == MAXTIME) {
+			return;
+		}
+		auto collection = db->GetCollectionByCollectionId(collection_id);
+		if (!collection) {
+			std::cerr << "Collection not found: " << collection_id << std::endl;
+			return;
+		}
+		collection->delete_document(doc_id, write_epoch);  // Assume this method exists
+	}
+
+	std::shared_ptr<DocumentEntry> Transaction::GetDocument(Collection* collection, doc_id_t doc_id, time_t timestamp)
+	{
+		// 内存中查询doc_id
+		auto old_document_entry = collection->get_document_entry(doc_id, timestamp);
+		// 如果未找到说明doc_id最新的数据已经落盘了
+		if (old_document_entry == nullptr) {
+			VersionIterator iter(version, collection->collection_id, doc_id);
+			while (!iter.End()) {
+				if (doc_id - iter.GetFile()->doc_id_b < iter.GetFile()->filter->size())
+				if ((*iter.GetFile()->filter)[doc_id - iter.GetFile()->doc_id_b])
 				{
-					// SSTableParser parser(label, db->ReaderCaches->find(iter.GetFile()), db->options);
-					// auto found = parser.GetEdge(src, dst);
-					// if (!std::isnan(found))
-					// 	return found;
-					// SSTableParser commented out
+					DocumentSSTableParser parser(db->ReaderCaches->find(iter.GetFile()), db->options, collection->schema);
+					// 在sstable中根据doc_id获取document_entry
+					auto found = parser.getDocumentEntry(doc_id);
+					if (found != nullptr)
+						return found;
 				}
-			iter.next();
-		}
-		return TOMBSTONE;
-	}
-	std::shared_ptr<std::vector<std::pair<vertex_t, edge_property_t>>>
-		Transaction::GetEdges(vertex_t src, label_t label,
-			const std::function<bool(edge_property_t&)>& func)
-	{
-		std::shared_ptr<std::vector<std::pair<
-			vertex_t, edge_property_t>>> answer_temp[3];
-		vertex_t c = 0;
-		for (size_t i = 0; i < 3; i++)
-			answer_temp[i] = std::make_shared<std::vector<
-			std::pair<vertex_t, edge_property_t>>>();
-		db->Memtable->GetEdges(src, label, read_epoch, answer_temp, c, func);
-		VersionIterator iter(version, label, src);
-		while (!iter.End())
-		{
-			if (src - iter.GetFile()->vertex_id_b < iter.GetFile()->filter->size())
-				if ((*iter.GetFile()->filter)[src - iter.GetFile()->vertex_id_b])
-				{
-					// SSTableParser parser(label, db->ReaderCaches->find(iter.GetFile()), db->options);
-					// parser.GetEdges(src, answer_temp[(c + 1) % 3], func);
-					// db->Memtable->merge_answer(answer_temp, c);
-					// SSTableParser commented out
-				}
-			iter.next();
-		}
-		return answer_temp[c];
-	}
-	void Transaction::EdgeLabelScan(
-		label_t label, const std::function<void(vertex_t&, vertex_t&, edge_property_t&)>& func)
-	{
-		db->Memtable->EdgeLabelScan(label, func);
-		if (version->FileIndex.size() <= label)
-			return;
-		for (auto& i : version->FileIndex[label])
-			for (auto& j : i)
-			{
-				// SSTableParser parser(label, db->ReaderCaches->find(j), db->options);
-				// if (!parser.GetFirstEdge())
-				// 	continue;
-				// do
-				// {
-				// 	auto src = parser.GetNowEdgeSrc();
-				// 	auto dst = parser.GetNowEdgeDst();
-				// SSTableParser commented out
-				//	auto prop = parser.GetNowEdgeProp();
-				//	func(src, dst, prop);
-				// } while (parser.GetNextEdge());
+				iter.next();
 			}
+			return nullptr;
+		}
+		else {
+			return old_document_entry;
+		}
 	}
+
+	// // New: GetDocumentCount
+	// size_t Transaction::GetDocumentCount(collection_id_t collection_id)
+	// {
+	// 	auto collection = db->GetCollectionByCollectionId(collection_id);
+	// 	if (!collection) {
+	// 		std::cerr << "Collection not found: " << collection_id << std::endl;
+	// 		return 0;
+	// 	}
+	// 	return collection->get_document_count();  // No time param, total count
+	// }
 }

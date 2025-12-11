@@ -24,7 +24,7 @@ namespace BACH
 		void DecRef();
 		void AddSizeEntry(std::shared_ptr < SizeEntry > x);
 
-		std::vector<          //label
+		std::vector<          //collection_id
 			std::vector<      //level
 			std::vector<
 			FileMetaData*>>> FileIndex;
@@ -33,7 +33,7 @@ namespace BACH
 		time_t next_epoch;
 
 	private:
-		std::vector<          //label
+		std::vector<          //collection_id
 			std::vector<      //level
 			size_t>> FileTotalSize;
 		std::atomic<idx_t> ref = 1;
@@ -44,21 +44,21 @@ namespace BACH
 	class VersionIterator
 	{
 	public:
-		VersionIterator(Version* _version, label_t _label, vertex_t _src);
+		VersionIterator(Version* _version, collection_id_t _collection_id, doc_id_t _doc_id);
 		~VersionIterator() = default;
 		FileMetaData* GetFile() const;
 		bool End() const { return end; }
 		void next();
 	private:
 		Version* version;
-		label_t label;
-		vertex_t src;
+		collection_id_t collection_id;
+		doc_id_t doc_id;
 		idx_t level = -1;
 		idx_t idx = 0;
-		vertex_t file_size, size;
+		size_t file_size, size;
 		bool end = false;
 		void nextlevel();
-		bool findsrc();
+		bool findDocId();
 	};
 	bool FileCompareWithPair(FileMetaData* lhs, std::pair<vertex_t, idx_t> rhs);
 	bool FileCompare(FileMetaData* lhs, FileMetaData* rhs);

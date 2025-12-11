@@ -53,9 +53,11 @@ void test_document_entry_parse() {
         {"departments.memberCount", 12},
         {"tags", 13}
     };
-    // 暂时简化pre和is_nested_primary，设为空
+    // 设置pre和is_nested_primary
     schema.pre = std::vector<size_t>(schema.fields.size(), std::numeric_limits<size_t>::max());
     schema.is_nested_primary = std::vector<bool>(schema.fields.size(), false);
+    // 设置departments.name为嵌套主键
+    schema.is_nested_primary[10] = true; // departments.name的索引是10
 
     // 创建DocumentEntry
     BACH::DocumentEntry entry;
@@ -101,6 +103,16 @@ void test_document_entry_parse() {
     bach_schema.pre = schema.pre;
     bach_schema.is_nested_primary = schema.is_nested_primary;
 
+    // 调试输出
+    std::cout << "is_nested_primary size: " << bach_schema.is_nested_primary.size() << std::endl;
+    std::cout << "Simple schema is_nested_primary[10]: " << (schema.is_nested_primary.size() > 10 ? (schema.is_nested_primary[10] ? "true" : "false") : "out of bounds") << std::endl;
+    std::cout << "BACH schema is_nested_primary[10]: " << (bach_schema.is_nested_primary.size() > 10 ? (bach_schema.is_nested_primary[10] ? "true" : "false") : "out of bounds") << std::endl;
+    for (size_t i = 0; i < bach_schema.is_nested_primary.size(); ++i) {
+        if (bach_schema.is_nested_primary[i]) {
+            std::cout << "Field index " << i << " is nested primary" << std::endl;
+        }
+    }
+
     std::cout << "begin test !!!" << std::endl; 
 
     // 调用parse_doc_value
@@ -129,6 +141,11 @@ void test_document_entry_parse() {
     // 对json_tree进行排序
     entry.sort_json_tree();
 
+    // 验证嵌套主键逻辑
+    // 找到departments字段（GROUPARRAY类型）
+    size_t departments_field_index = 9; // 根据schema定义
+    bool found_departments_with_values = false;
+
     // 打印json_tree
     std::cout << "\n=== json_tree ===" << std::endl;
     for (size_t i = 0; i < entry.json_tree.size(); ++i) {
@@ -152,9 +169,61 @@ void test_document_entry_parse() {
         if (field.begin < entry.content.size() && field.end <= entry.content.size() && field.begin <= field.end) {
             std::string value = entry.content.substr(field.begin, field.end - field.begin);
             std::cout << ", value='" << value << "'";
+
+            // 验证嵌套主键逻辑：departments数组元素应该有值（主键值）
+            if (field.field_type_index == departments_field_index && field.begin != field.end) {
+                found_departments_with_values = true;
+                std::cout << " [DEPARTMENT WITH VALUE]";
+            }
         }
         std::cout << std::endl;
     }
+
+    // 验证嵌套主键功能
+    if (!found_departments_with_values) {
+        std::cout << "WARNING: Departments array elements should have values (nested primary keys)" << std::endl;
+    } else {
+        std::cout << "Nested primary key verification passed: departments array elements have values" << std::endl;
+    }
+
+    // 验证departments.name字段没有作为叶子节点出现
+    bool found_name_as_leaf = false;
+    size_t name_field_index = 10; // departments.name的索引
+
+    for (const auto& field : entry.json_field_pool) {
+        if (field.field_type_index == name_field_index) {
+            found_name_as_leaf = true;
+            break;
+        }
+    }
+
+    if (found_name_as_leaf) {
+        std::cout << "WARNING: departments.name should not appear as leaf node (it's a nested primary key)" << std::endl;
+    } else {
+        std::cout << "Nested primary key verification passed: departments.name does not appear as leaf node" << std::endl;
+    }
+
+    // 验证departments数组元素的具体值
+    // departments数组应该包含三个元素，对应的name值应该是"a","b","c"
+    std::vector<std::string> expected_department_names = {"a", "b", "c"};
+    size_t department_count = 0;
+
+    for (const auto& field : entry.json_field_pool) {
+        if (field.field_type_index == departments_field_index && field.begin < field.end) {
+            std::string department_value = entry.content.substr(field.begin, field.end - field.begin);
+            // 去掉引号
+            if (department_value.size() >= 2 && department_value[0] == '"' && department_value.back() == '"') {
+                department_value = department_value.substr(1, department_value.size() - 2);
+            }
+            assert(std::find(expected_department_names.begin(), expected_department_names.end(), department_value) != expected_department_names.end()
+                   && "Department value should be one of the expected names");
+            department_count++;
+            std::cout << "Found department with name: " << department_value << std::endl;
+        }
+    }
+
+    assert(department_count == 3 && "Should have 3 departments with values");
+    std::cout << "Department values verification passed: found " << department_count << " departments with correct names" << std::endl;
 
     std::cout << "test_document_entry_parse passed!" << std::endl;
 }

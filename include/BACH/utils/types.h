@@ -21,6 +21,7 @@ namespace BACH
 	using tree_structure_t = uint16_t;
 	using field_type_t = uint16_t;
 	using field_value_pos_in_columnar_data_t = uint16_t;
+	using doc_offset_t = uint32_t;
 	using idx_t = uint32_t;
 	using time_t = uint64_t;
 	using filter_t = uint64_t;
@@ -42,11 +43,8 @@ namespace BACH
 	const unsigned long singel_filter_allocation_size = sizeof(size_t) + sizeof(idx_t);
 	const unsigned long singel_edge_total_info_size = sizeof(vertex_t) + sizeof(edge_property_t);
 	const idx_t NONEINDEX = UINT32_MAX;
-	const vertex_t MAXVERTEX = UINT32_MAX;
 	const doc_id_t MAXDOCID = UINT64_MAX;
 	const time_t MAXTIME = UINT64_MAX;
-	const edge_property_t TOMBSTONE = std::numeric_limits<double>::max();
-	const edge_property_t NOTFOUND = std::numeric_limits<double>::signaling_NaN();
 
 
 	// 文档数据库比较器类型

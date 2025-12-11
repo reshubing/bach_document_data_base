@@ -22,12 +22,14 @@ namespace BACH
 		DB(std::shared_ptr<Options> _options);
 		Transaction BeginTransaction();
 		Transaction BeginReadOnlyTransaction();
-		//return the id of new vlabel
-		label_t AddVertexLabel(std::string label_name);
-		//return the id of new elabel
-		label_t AddEdgeLabel(std::string edge_label_name,
-			std::string src_label_name, std::string dst_label_name);
-		//compact all edge
+		
+		// Collection management methods
+		collection_id_t AddCollection(const std::string& collection_name, const CollectionSchema& collection_schema);
+		void UpdateCollection(const std::string& collection_name, const CollectionSchema& collection_schema);
+		std::shared_ptr<DocumentCollection> GetCollectionByCollectionId(collection_id_t collection_id);
+		std::shared_ptr<DocumentCollection> GetCollectionByCollectionName(const std::string& collection_name);
+		std::vector<std::shared_ptr<DocumentCollection>> GetAllCollectionLabels();
+		//compact all documents in the collection
 		void CompactAll(double_t ratio = 0.0);
 		void ProgressVersion(VersionEdit* edit, time_t time,
 			std::shared_ptr<SizeEntry> size = NULL, bool force_level = false);
@@ -36,7 +38,7 @@ namespace BACH
 		//void TestMerge(Compaction& x, idx_t type);
 
 		std::shared_ptr<Options> options;
-		std::unique_ptr<LabelManager> Labels;
+		std::unique_ptr<DocumentCollectionManager> DocCollectionManager;
 		std::unique_ptr<MemoryManager> Memtable;
 		std::unique_ptr<FileManager> Files;
 		std::unique_ptr<FileReaderCache> ReaderCaches;

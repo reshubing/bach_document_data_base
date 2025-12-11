@@ -30,7 +30,7 @@ namespace BACH
 		// 开始解析根对象
 		size_t root_pos = 0;
         json_field_pool.emplace_back(TreePointEntry{static_cast<uint16_t>(-1), static_cast<uint16_t>(0), static_cast<uint16_t>(0)});
-		parse_json_object(json_str, pos, root_pos, schema, pk_values, "");
+		parse_json_object(json_str, pos, root_pos, schema, pk_values, "", 0, 0);
 
 		// 构造PrimaryKeyValue
 		PrimaryKeyValue pk;
@@ -63,6 +63,48 @@ namespace BACH
 				});
 		}
 	}
+
+	// merge两个DocumentEntry的时候，只有json_tree、json_field_pool和content需要合并重构，其余的doc_id等属性还是this的值
+	std::shared_ptr<DocumentEntry> merge_entry(std::shared_ptr<DocumentEntry> other_entry) {
+		std::shared_ptr<DocumentEntry> new_entry = std::make_shared<DocumentEntry>();
+		new_entry->doc_id = this->doc_id;	
+		new_entry->timestamp = this->timestamp;
+		new_entry->deleted = this->deleted;
+		new_entry->prev_version = this->prev_version;
+
+		// 重构json_tree、json_field_pool和content，本质上就是合并两个树
+		size_t this_index = 0, other_index = 0;
+		vector<vector<uint16_t>> new_json_tree;
+		vector<TreePointEntry> new_json_field_pool;
+		std::string new_content;
+		while (this_index < this->json_field_pool.size() || other_index < other_entry->json_field_pool.size()) {
+			if (this->json_field_pool[this_index].field_type_index != other_entry->json_field_pool[other_index].field_type_index) {
+
+			}
+		}
+		return new_entry;
+	}
+	// 将树的子树部分直接复制到新的树中
+	void copy_tree_to_new_entry(
+		vector<vector<uint16_t>>& new_json_tree, vector<TreePointEntry>& new_json_field_pool, std::string& new_content,
+		vector<vector<uint16_t>>& old_json_tree, vector<TreePointEntry>& old_json_field_pool, std::string& old_content, 
+		size_t& old_index) {
+		TreePointEntry new_tree_point_entry = old_json_field_pool[old_index];
+		new_tree_point_entry.begin = new_content.size();
+		new_content.append(old_content.substr(old_json_field_pool[old_index].begin, old_json_field_pool[old_index].end - old_json_field_pool[old_index].begin));
+		new_tree_point_entry.end = new_content.size();
+		new_json_field_pool.push_back(new_tree_point_entry);
+		new_json_tree.push_back(vector<uint16_t>());
+
+		if(old_json_tree[old_index].size() == 0) {
+			return;
+		}
+		for (size_t i = 0; i < old_json_tree[old_index].size(); i++) {
+			copy_tree_to_new_entry(new_json_tree, new_json_field_pool, new_content, old_json_tree, old_json_field_pool, old_content, old_json_tree[old_index][i]);
+		}
+	}
+
+
 
 	// 比较两个子树的辅助函数
 	bool DocumentEntry::compare_subtrees(uint16_t a, uint16_t b) const {
@@ -101,7 +143,7 @@ namespace BACH
 	// 递归解析JSON对象
 	void DocumentEntry::parse_json_object(const std::string& json_str, size_t& pos, size_t father_pos,
 										  const CollectionSchema* schema, std::vector<std::string>& pk_values,
-										  const std::string& prefix) {
+										  const std::string& prefix, size_t& pk_begin_pos_in_nested_object, size_t& pk_end_pos_in_nested_object) {
 		// 确保json_tree有足够的索引空间
 		while (json_tree.size() <= father_pos) {
 			json_tree.emplace_back();
@@ -155,7 +197,7 @@ namespace BACH
 				pos++; // 跳过{
                 size_t current_field_pos_in_pool = json_field_pool.size();
                 json_field_pool.emplace_back(TreePointEntry{field_index, static_cast<uint16_t>(value_start), static_cast<uint16_t>(0)});
-				parse_json_object(json_str, pos, current_field_pos_in_pool, schema, pk_values, full_field_name);
+				parse_json_object(json_str, pos, current_field_pos_in_pool, schema, pk_values, full_field_name, 0, 0);
 
 				json_field_pool[current_field_pos_in_pool].end = pos;	
 				// 添加到父节点的子节点列表
@@ -179,8 +221,12 @@ namespace BACH
 						pos++; // 跳过{
                         size_t current_field_pos_in_pool = json_field_pool.size();
                         json_field_pool.emplace_back(TreePointEntry{field_index, static_cast<uint16_t>(pos-1), static_cast<uint16_t>(0)}); 
-						parse_json_object(json_str, pos, current_field_pos_in_pool, schema, pk_values, full_field_name)	;
-						json_field_pool[current_field_pos_in_pool].end = pos;
+						// todo() 在这里改，把非叶子节点属性定义为嵌套内主键
+						size_t now_pk_begin_pos_in_nested_object = 0, now_pk_end_pos_in_nested_object = 0;
+						parse_json_object(json_str, pos, current_field_pos_in_pool, schema, pk_values, full_field_name, now_pk_begin_pos_in_nested_object, now_pk_end_pos_in_nested_object)	;
+						// 现在非叶子节点也有属性值了，属性值即为嵌套内主键值(目前嵌套内主键字段默认只有一个)
+						json_field_pool[current_field_pos_in_pool].begin = now_pk_begin_pos_in_nested_object;
+						json_field_pool[current_field_pos_in_pool].end = now_pk_end_pos_in_nested_object;
 
 						// 添加到父节点的子节点列表
 						json_tree[father_pos].push_back(static_cast<uint16_t>(current_field_pos_in_pool));
@@ -206,8 +252,8 @@ namespace BACH
 				if (pos >= json_str.length() || json_str[pos] != ']') throw std::runtime_error("Invalid JSON");
 				pos++; // 跳过]	
 				
-			} else if (json_str[pos] == '"') {
-				// 字符串类型
+			} else if (field_type == FieldType::STRING) {
+				// 字符串类型,当前一定是'"'开头，所以pos++跳过'"'
 				pos++;
 				while (pos < json_str.length() && json_str[pos] != '"') {
 					if (json_str[pos] == '\\') pos++;
@@ -220,12 +266,19 @@ namespace BACH
 				uint16_t adjusted_begin = static_cast<uint16_t>(value_start + 1);
 				uint16_t adjusted_end = static_cast<uint16_t>(value_end - 1);
 
-				// 创建TreePointEntry
-				size_t current_field_pos_in_pool = json_field_pool.size();
-				json_field_pool.emplace_back(TreePointEntry{field_index, adjusted_begin, adjusted_end});
+				if (schema->is_nested_primary[field_index]) {
+					pk_begin_pos_in_nested_object = adjusted_begin;
+					pk_end_pos_in_nested_object = adjusted_end;
+				}
+				else {
+					// 创建TreePointEntry
+					size_t current_field_pos_in_pool = json_field_pool.size();
+					json_field_pool.emplace_back(TreePointEntry{field_index, adjusted_begin, adjusted_end});
 
-				// 添加到父节点的子节点列表
-				json_tree[father_pos].push_back(static_cast<uint16_t>(current_field_pos_in_pool));
+					// 添加到父节点的子节点列表
+					json_tree[father_pos].push_back(static_cast<uint16_t>(current_field_pos_in_pool));
+				}
+				
 
 			} else if (field_type == FieldType::BOOL) {
 				// 布尔类型
@@ -239,12 +292,18 @@ namespace BACH
 					throw std::runtime_error("Expected 'true' or 'false' for BOOL field, but found '" + json_str.substr(pos, 5) + "'");
 				}
 
-				// 创建TreePointEntry
-				size_t current_field_pos_in_pool = json_field_pool.size();
-				json_field_pool.emplace_back(TreePointEntry{field_index, static_cast<uint16_t>(value_start), static_cast<uint16_t>(value_end)});
+				if (schema->is_nested_primary[field_index]) {
+					pk_begin_pos_in_nested_object = value_start;
+					pk_end_pos_in_nested_object = value_end;
+				}
+				else {
+					// 创建TreePointEntry
+					size_t current_field_pos_in_pool = json_field_pool.size();
+					json_field_pool.emplace_back(TreePointEntry{field_index, static_cast<uint16_t>(value_start), static_cast<uint16_t>(value_end)});
 
-				// 添加到父节点的子节点列表
-				json_tree[father_pos].push_back(static_cast<uint16_t>(current_field_pos_in_pool));
+					// 添加到父节点的子节点列表
+					json_tree[father_pos].push_back(static_cast<uint16_t>(current_field_pos_in_pool));
+				}
 
 			} else if (field_type == FieldType::NIL) {
 				// null类型
@@ -254,12 +313,18 @@ namespace BACH
 				value_end = pos + 4;
 				pos += 4;
 
-				// 创建TreePointEntry
-				size_t current_field_pos_in_pool = json_field_pool.size();
-				json_field_pool.emplace_back(TreePointEntry{field_index, static_cast<uint16_t>(value_start), static_cast<uint16_t>(value_end)});
+				if (schema->is_nested_primary[field_index]) {
+					pk_begin_pos_in_nested_object = value_start;
+					pk_end_pos_in_nested_object = value_end;
+				}
+				else {
+					// 创建TreePointEntry
+					size_t current_field_pos_in_pool = json_field_pool.size();
+					json_field_pool.emplace_back(TreePointEntry{field_index, static_cast<uint16_t>(value_start), static_cast<uint16_t>(value_end)});
 
-				// 添加到父节点的子节点列表
-				json_tree[father_pos].push_back(static_cast<uint16_t>(current_field_pos_in_pool));
+					// 添加到父节点的子节点列表
+					json_tree[father_pos].push_back(static_cast<uint16_t>(current_field_pos_in_pool));
+				}
 
 			} else {
 				// 数字类型或其他
@@ -282,23 +347,24 @@ namespace BACH
 						}
 					}
 					value_end = pos;
-				} else if (field_type == FieldType::STRING) {
-					// 字符串类型，找到引号结束
-					while (pos < json_str.length() && json_str[pos] != '"') pos++;
-					if (pos < json_str.length()) pos++; // 跳过结束引号
-					value_end = pos;
 				} else {
 					// 其他类型，找到分隔符
 					while (pos < json_str.length() && json_str[pos] != ',' && json_str[pos] != '}') pos++;
 					value_end = pos;
 				}
 
-				// 创建TreePointEntry
-				size_t current_field_pos_in_pool = json_field_pool.size();
-				json_field_pool.emplace_back(TreePointEntry{field_index, static_cast<uint16_t>(value_start), static_cast<uint16_t>(value_end)});
+				if (schema->is_nested_primary[field_index]) {
+					pk_begin_pos_in_nested_object = value_start;
+					pk_end_pos_in_nested_object = value_end;
+				}
+				else {
+					// 创建TreePointEntry
+					size_t current_field_pos_in_pool = json_field_pool.size();
+					json_field_pool.emplace_back(TreePointEntry{field_index, static_cast<uint16_t>(value_start), static_cast<uint16_t>(value_end)});
 
-				// 添加到父节点的子节点列表
-				json_tree[father_pos].push_back(static_cast<uint16_t>(current_field_pos_in_pool));
+					// 添加到父节点的子节点列表
+					json_tree[father_pos].push_back(static_cast<uint16_t>(current_field_pos_in_pool));
+				}
 			}
 
 			// 检查是否为主键字段（只在根级别检查）

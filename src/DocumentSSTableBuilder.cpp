@@ -6,14 +6,16 @@
 
 namespace BACH
 {
-	DocumentSSTableBuilder::DocumentSSTableBuilder(std::shared_ptr<FileWriter> _fileWriter, std::shared_ptr<Options> _options) :
-		writer(_fileWriter),
-		options(_options),
+	DocumentSSTableBuilder::DocumentSSTableBuilder(std::shared_ptr<FileWriter> fileWriter, std::shared_ptr<Options> options) :
+		writer(fileWriter),
+		options(options),
 		document_schema(nullptr),
 		doc_id_begin(0),
 		doc_id_end(0),
-		doc_id_list_offset(0),
-		columnar_data_offset(0)
+		doc_msg_list_offset(0),
+		columnar_data_offset(0),
+		columnar_data_offset_list_offset(0),
+		doc_id_list_offset(0)
 	{
 	}
 
@@ -70,7 +72,7 @@ namespace BACH
 	{
 
 		const TreePointEntry& tree_entry = entry.json_field_pool[node_idx];
-		uint16_t field_id = tree_entry.field_type_index;
+		field_type_t field_id = tree_entry.field_type_index;
 
 		csr_list.push_back((node_idx >= entry.json_tree.size()) ? 0 : entry.json_tree[node_idx].size());
 
@@ -107,9 +109,12 @@ namespace BACH
 					break;
 			}
 
-			singel_json_field_type_and_pos_in_columnar_data_.push_back(std::make_pair(field_id, field_type_count[field_id]++));
+			singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, field_type_count[field_id]++));
 
 			// 计算LCA	
+			if (!document_schema->is_filter_field[field_id]) { // 如果不是过滤字段，就不需要加掩码
+				continue;
+			}
 			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) {
 				mask_list[field_id].push_back(0);
 			} else {
@@ -137,8 +142,11 @@ namespace BACH
 
 		} else {
 			// 非叶子节点：递归遍历子节点
-			singel_json_field_type_and_pos_in_columnar_data_.push_back(std::make_pair(field_id, 0)); // 0说明这个字段是group类字段，无数据
+			singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, 0)); // 0说明这个字段是group类字段，无数据
 
+			if (!document_schema->is_filter_field[field_id]) { // 如果不是过滤字段，就不需要加掩码
+				continue;
+			}
 			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) {
 				mask_list[field_id].push_back(0);
 			} else {
@@ -244,8 +252,8 @@ namespace BACH
 		columnar_data_offset = getCurrentFileOffset();
 		writeRow((buildColumnarDataRow()));
 
-		// 3. 落盘doc_id_list行
-		doc_id_list_offset = getCurrentFileOffset();
+		// 3. 落盘doc_id_list和doc_offset_list
+		doc_msg_list_offset = getCurrentFileOffset();
 		writeDocIdLists();
 
 		// 4. 落盘列存数据的offset
@@ -254,6 +262,8 @@ namespace BACH
 
 		// 5. 在文件最后把各行的offset都写上，并写入doc_count
 		writeOffsetsAtEnd();
+
+		writer->flush();
 	}
 
 	// 构建树状结构存储行
@@ -263,8 +273,8 @@ namespace BACH
 		
 		for (size_t i = 0; i < csr_list.size(); i++) {
 			util::PutFixed(tree_structure_string, csr_list[i]);
-			util::PutFixed(tree_structure_string, singel_json_field_type_and_pos_in_columnar_data_[i].first);
-			util::PutFixed(tree_structure_string, singel_json_field_type_and_pos_in_columnar_data_[i].second);
+			util::PutFixed(tree_structure_string, singel_json_field_type_and_pos_in_columnar_data[i].first);
+			util::PutFixed(tree_structure_string, singel_json_field_type_and_pos_in_columnar_data[i].second);
 		}
 
 		return tree_structure_string;
@@ -283,6 +293,11 @@ namespace BACH
 
 			// 直接写入第二个字符串（实际数据）
 			util::PutFixed(columnar_row, document_field_data_[i].second);
+
+			// 如果这个字段不是过滤字段，就不需要写入掩码
+			if (!document_schema->is_filter_field[i]) {
+				continue;
+			}
 
 			// 写入这个字段对应的mask
 			uint8_t x = 0; // 用于将mask转成bitmap,每个char存8个mask，所以x每到8则写入一个char,同时x清空
@@ -317,6 +332,7 @@ namespace BACH
 	{
 		std::string buffer;
 
+		doc_count = doc_id_list.size();
 		// 写入doc_id_list和doc_offset_list，按照(doc_id[i], doc_offset[i])对挨着写
 		for (size_t i = 0; i < doc_id_list.size(); i++) {
 			util::PutFixed(buffer, doc_id_list[i]);
@@ -353,11 +369,20 @@ namespace BACH
 
 		// 写入各行的offset
 		util::PutFixed(offset_buffer, columnar_data_offset);
-		util::PutFixed(offset_buffer, doc_id_list_offset);
+		util::PutFixed(offset_buffer, doc_msg_list_offset);
 		util::PutFixed(offset_buffer, columnar_data_offset_list_offset);
 
 		// 将doc_count写入，doc_count为当前sstable中的doc个数
-		util::PutFixed(offset_buffer, static_cast<uint32_t>(doc_id_list.size()));
+		util::PutFixed(offset_buffer, doc_count);
 
 		writer->append(offset_buffer.data(), offset_buffer.size());
 	}
+	sul::dynamic_bitset<>* DocumentSSTableBuilder::GetSSTableDocBitmap()
+	{
+		auto bitmap = new sul::dynamic_bitset<>();
+		for (size_t i = 0; i < doc_id_list.size(); i++) {
+			bitmap->set(doc_id_list[i]);
+		}
+		return bitmap;
+	}
+}

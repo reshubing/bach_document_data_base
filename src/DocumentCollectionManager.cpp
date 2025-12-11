@@ -67,7 +67,7 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 		return (doc_id - 1) / Options::DOCS_PER_SHARD;
 	}
 
-	doc_id_t DocumentCollection::put_document(const document_t& document, time_t now_time) {
+	doc_id_t DocumentCollection::add_new_document(const document_t& document, time_t now_time) {
 		// 创建文档条目并解析JSON
 		DocumentEntry entry(0, document, now_time);
 		PrimaryKeyValue primary_key = entry.parse_doc_value(document, schema.get());
@@ -85,6 +85,13 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 		// 设置文档ID
 		entry.doc_id = doc_id;
 
+		add_document(entry, doc_id, now_time, true);
+
+		return doc_id;
+	}
+
+	// is_new_doc为true表示是新文档，false表示是更新文档
+	doc_id_t DocumentCollection::add_document(DocumentEntry& entry, doc_id_t doc_id, time_t now_time, bool is_new_doc) {
 		auto shard = get_or_create_shard(doc_id);
 
 		std::unique_lock<std::shared_mutex> lock(shard->mutex);
@@ -94,7 +101,7 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 
 		idx_t prev_version = NONEINDEX;
 		// 如果存在，则从doc_id2pool_index获取旧版本的pool_index，并且进行跳表更新
-		if (existing_id != 0) {
+		if (!is_new_doc) {
 			using SkipListType = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>;
 			SkipListType::Accessor accessor(shard->doc_id2pool_index);
 			// 使用find查找doc_id（因为比较器只看first部分）
@@ -135,7 +142,9 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 		return doc_id;
 	}
 
-	std::shared_ptr<document_t> DocumentCollection::get_document(doc_id_t doc_id, time_t now_time) {
+	// todo() 这里分成两个函数最好，get_document_json和get_document_tree_structure，一个是以json串的形式给出，一个是把json串和树结构都给出来
+	std::shared_ptr<document_t> DocumentCollection::get_document_json(doc_id_t doc_id, time_t now_time) {
+		// 1. 从内存中查询
 		auto shard = get_or_create_shard(doc_id);
 		std::shared_lock<std::shared_mutex> lock(shard->mutex);
 
@@ -158,6 +167,36 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 					return nullptr; // 已删除
 				}
 				return std::make_shared<DocValue>(entry.content);
+			}
+			current_index = entry.prev_version;
+		}
+
+		return nullptr; // 没有合适的版本
+	}
+	
+	std::shared_ptr<DocumentEntry> DocumentCollection::get_document_entry(doc_id_t doc_id, time_t now_time) {
+		auto shard = get_or_create_shard(doc_id);
+		std::shared_lock<std::shared_mutex> lock(shard->mutex);
+
+		// 直接从跳表查找文档位置
+		using SkipListType = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>;
+		SkipListType::Accessor accessor(shard->doc_id2pool_index);
+		// 使用find查找doc_id（因为比较器只看first部分）
+		auto it = accessor.find(std::make_pair(doc_id, 0));
+		if (it == accessor.end()) {
+			return nullptr; // 文档不存在
+		}
+
+		idx_t current_index = it->second;
+
+		// 遍历版本链找到合适的版本
+		while (current_index != NONEINDEX) {
+			const DocumentEntry& entry = shard->doc_pool[current_index];
+			if (entry.timestamp <= now_time) {
+				if (entry.deleted) {
+					return nullptr; // 已删除
+				}
+				return std::make_shared<DocumentEntry>(entry);
 			}
 			current_index = entry.prev_version;
 		}
@@ -209,12 +248,6 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 	void DocumentCollection::set_schema(const CollectionSchema& schema_def) {
 		std::unique_lock lock(mutex);
 		schema = std::make_shared<CollectionSchema>(schema_def);
-
-		// 构建字段索引
-		schema->field_index.clear();
-		for (size_t i = 0; i < schema->fields.size(); ++i) {
-			schema->field_index[schema->fields[i].name] = i;
-		}
 	}
 
 	// 通过主键查找doc_id

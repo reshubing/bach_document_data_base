@@ -53,6 +53,9 @@ namespace BACH
 		// 对json_tree进行排序，按照field_type_index排序
 		void sort_json_tree();
 
+		// 将当前entry与另外一个entry进行合并
+		std::shared_ptr<DocumentEntry> merger_entry(std::shared_ptr<DocumentEntry> other_entry);
+
 	private:
 		// 比较两个子树的辅助函数
 		bool compare_subtrees(uint16_t a, uint16_t b) const;
@@ -60,6 +63,6 @@ namespace BACH
 		// 递归解析JSON对象
 		void parse_json_object(const std::string& json_str, size_t& pos, size_t father_pos,
 							   const struct CollectionSchema* schema, std::vector<std::string>& pk_values,
-							   const std::string& prefix = "");
+							   const std::string& prefix = "", size_t& pk_begin_pos_in_nested_object = 0, size_t& pk_end_pos_in_nested_object = 0);
 	};
 }

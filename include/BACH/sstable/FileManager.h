@@ -30,7 +30,7 @@ namespace BACH
 		void AddCompaction(Compaction& compaction);
 		VersionEdit* MergeSSTable(Compaction& compaction);
 		idx_t GetFileID(
-			label_t label, idx_t level, doc_id_t doc_id_b);
+			collection_id_t collection_id, idx_t level, doc_id_t doc_id_b);
 
 	private:
 		DB* db;
@@ -39,7 +39,7 @@ namespace BACH
 		std::queue<Compaction> CompactionList;
 		std::vector<      //label  通过这个来标识不同的LSM树，每个文档一个lsm树
 			std::vector<  //level
-			std::vector<  //src_b
+			std::vector<  //doc_id_b
 			idx_t>>> FileNumList;
 		friend class DB;
 	};

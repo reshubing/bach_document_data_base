@@ -21,7 +21,7 @@ namespace BACH
 	class DocumentSSTableBuilder
 	{
 	public:
-		explicit DocumentSSTableBuilder(std::shared_ptr<FileWriter> _fileWriter, std::shared_ptr<Options> _options);
+		explicit DocumentSSTableBuilder(std::shared_ptr<FileWriter> fileWriter, std::shared_ptr<Options> options);
 		~DocumentSSTableBuilder() = default;
 
 		/**
@@ -82,22 +82,23 @@ namespace BACH
 		// 文档范围
 		doc_id_t doc_id_begin;
 		doc_id_t doc_id_end;
+		uint32_t doc_count;
 
 		// 各行在文件中的offset
 		// uint64_t tree_structure_offset; // csr行的索引,永远是0
-		uint64_t columnar_data_offset; // 列式数据行的索引
-		uint64_t columnar_data_offset_list_offset; // 列式数据行的索引列表的索引
-		uint64_t doc_id_list_offset; // doc_id_list的索引
+		sstable_offset_t columnar_data_offset; // 列式数据行的索引
+		sstable_offset_t columnar_data_offset_list_offset; // 列式数据行的索引列表的索引
+		sstable_offset_t doc_msg_list_offset; // doc_id_list的索引
 
 		// 文档数据
 		std::vector<uint16_t> field_type_count; // 文档字段类型的字段数据计数
 		std::vector<std::pair<std::string, std::string>> document_field_data; // 文档的字段数据
-		std::vector<std::pair<uint16_t, uint16_t>> singel_json_field_type_and_pos_in_columnar_data; // first为字段类型,second为字段在列式数据中的位置,与memorymanager中的doc_pool对齐的
+		std::vector<std::pair<field_type_t, uint16_t>> singel_json_field_type_and_pos_in_columnar_data; // first为字段类型,second为字段在列式数据中的位置,与memorymanager中的doc_pool对齐的
 
 		// CSR数据
-		std::vector<uint16_t> csr_list;
+		std::vector<tree_structure_t> csr_list;
 
-		// 用于生成mask掩码,mask_list[i][j]表示document_field_data_[i]中的第j个元素与第j-1个元素的LCA的深度,后续通过深度转为掩码,最后再通过掩码转为csr_list中的位置 
+		// 用于生成mask掩码,mask_list[i][j]表示document_field_data[i]中的第j个元素与第j-1个元素的LCA的深度,后续通过深度转为掩码,最后再通过掩码转为csr_list中的位置 
 		std::vector<std::vector<uint8_t>> mask_list;
 
 
@@ -106,9 +107,9 @@ namespace BACH
 		std::vector<uint16_t> prev_same_field_type_pos_in_json_pool; //用于存上一个此字段类型在json_pool中的位置
 		std::unordered_map<uint32_t, uint8_t> dp; // hashmap dp[i<<16+j] 为节点i和节点j的LCA的深度
 
-		// 用于根据doc_id找相应的csr、mask、singel_json_field_type_and_pos_in_columnar_data_
+		// 用于根据doc_id找相应的csr、mask、singel_json_field_type_and_pos_in_columnar_data
 		std::vector<doc_id_t> doc_id_list;
-		std::vector<uint16_t> doc_offset_list; // 用于记录doc_id_list中每个doc_id在csr、singel_json_field_type_and_pos_in_columnar_data_（csr、singel_json_field_type_and_pos_in_columnar_data_是对齐的）中的位置，位置为[doc[i-1],doc[i])
+		std::vector<doc_offset_t> doc_offset_list; // 用于记录doc_id_list中每个doc_id在csr、singel_json_field_type_and_pos_in_columnar_data（csr、singel_json_field_type_and_pos_in_columnar_data是对齐的）中的位置，位置为[doc[i-1],doc[i])
 
 		// 记录列存数据的每类字段的offset，第i个字段的区间为[field_type_offset_list[i-1],field_type_offset_list[i])
 		std::vector<sstable_offset_t> field_type_offset_list;
