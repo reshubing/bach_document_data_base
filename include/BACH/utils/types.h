@@ -31,6 +31,7 @@ namespace BACH
 		STRING,
 		INT64,
 		INT32,
+		UINT8, // 主要是为了存储树结构非叶子节点的json内pk
 		DOUBLE,
 		BOOL,
 		ARRAY,

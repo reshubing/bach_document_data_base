@@ -12,6 +12,7 @@ namespace BACH {
 		int64_t,         // FieldType::INT64
 		double,          // FieldType::DOUBLE
 		bool,            // FieldType::BOOL
+		uint8_t,         // FieldType::UINT8
 		std::string      // FieldType::STRING, FieldType::ARRAY, FieldType::BINARY
 	>;
 
@@ -22,7 +23,6 @@ namespace BACH {
 		CompactionCV.notify_one();
 	}
 	
-	/* 
 	// 版本2，可只改doc中一个字段，从而执行树合并
 	struct SingelDocInformation {
 		doc_t doc_id;
@@ -30,9 +30,6 @@ namespace BACH {
 		int16_t file_id;
 		friend bool operator < (SingelDocInformation a, SingelDocInformation b)
 		{
-			if (a.doc_id == b.doc_id) {
-				return a.file_id < b.file_id;
-			}
 			return a.doc_id > b.doc_id;
 		}
 	};
@@ -40,12 +37,23 @@ namespace BACH {
 	//把多个文件归并后生成一个新的文件，然后生成新的Version并将current_version指向这个新的version，然后旧的version如果ref为0就删除这个version并将这个version对应的文件的ref减1，如果文件ref为0则物理删除
 	//合并多个sstable，对每个文件依次读取树结构，然后通过先判断是否为同一个doc_id，如果是同一个doc_id，则进行树归并。
 	VersionEdit* FileManager::MergeSSTable(Compaction& compaction) {
+		collection_schema = db->CollectionSchema;
+		// Initialize merging tree temporary variables
+		columnar_data_correspond_parser_id_list.clear();
+		columnar_data_is_deleted.clear();
+		columnar_data_counts.clear();
+		columnar_data_correspond_parser_id_list.resize(collection_schema->fields.size());
+		columnar_data_is_deleted.resize(collection_schema->fields.size());
+		columnar_data_counts.resize(collection_schema->fields.size(), 0);
+		lca_list.clear();
+		null_mask_list.clear();
+
 		std::vector<DocumentSSTableParser> parsers;
-		std::vector<int16_t> file_ids;
+		std::vector<idx_t> file_ids;
 		for (auto& file : compaction.file_list)
 		{
 			auto reader = db->ReaderCaches->find(file);
-			parsers.emplace_back(reader, db->options, db->CollectionSchema);
+			parsers.emplace_back(reader, db->options, collection_schema);
 			if (file->level == compaction.target_level)
 				file_ids.push_back(-db->options->FILE_MERGE_NUM - 10 + file->file_id);
 			else
@@ -53,31 +61,10 @@ namespace BACH {
 		}
 
 		std::priority_queue<SingelDocInformation> q;
-		uint64_t new_sstable_doc_msg_list_offset = 0;
-		uint64_t new_sstable_doc_tree_structure_offset = 0;
-		uint64_t new_sstable_doc_metadata_offset = 0;
-		uint64_t new_sstable_doc_columnar_data_offset = 0;
-		uint64_t new_sstable_doc_mask_offset = 0;
-		uint64_t new_sstable_doc_feature_offset = 0;
-		std::vector<uint64_t>new_sstable_field_type_offset_list;
 		for (size_t i = 0; i < parsers.size(); i++)
 		{
 			if(parsers[i].getNextDocMsg()) {
 				q.push(SingelDocInformation(parsers[i].getNowDocId(), (size_t)i, file_ids[i]));
-			}
-			new_sstable_doc_msg_list_offset += parsers[i].getDocMsgListOffset();
-			new_sstable_doc_tree_structure_offset += parsers[i].getTreeStructureOffset();
-			new_sstable_doc_metadata_offset += parsers[i].getMetadataOffset();
-			new_sstable_doc_columnar_data_offset += parsers[i].getColumnarDataOffset();
-			new_sstable_doc_mask_offset += parsers[i].getMaskOffset();
-			new_sstable_doc_feature_offset += parsers[i].getFeatureOffset();
-			for (size_t j = 0; j < schema->fields.size(); j++) {
-				if (i == 0) {
-					new_sstable_field_type_offset_list.push_back(parsers[i].field_type_offset_list[j]);
-				}
-				else{
-					new_sstable_field_type_offset_list[j] += parsers[i].field_type_offset_list[j];
-				}
 			}
 		}
 		auto label_id = compaction.label_id;
@@ -86,10 +73,18 @@ namespace BACH {
 			compaction.target_level, compaction.doc_id_b,
 			file_id, db->Labels->GetLabelName(label_id));
 		std::string file_name = temp_file_metadata->file_name;
-		auto fw = std::make_shared<FileWriter>(db->options->STORAGE_DIR + "/" + file_name);
-		auto sst_builder = new SSTableBuilder(fw, db->options);
+		auto file_writer = std::make_shared<FileWriter>(db->options->STORAGE_DIR + "/" + file_name);
+		auto sst_builder = new DocumentSSTableBuilder(file_writer, db->options);
+		sst_builder->setSchema(collection_schema);
+
+		// 记录当前的doc_offset，doc_offset就是归并了一些doc之后，这些doc的tree_structure的offset（tree_structure是个三元组的列表，doc_offset就是这些三元组的个数之和）
+		doc_offset_t now_doc_offset = 0;
+
+		// LCA的存储结构已经在类成员中定义
+
 		// 归并
-		// 归并如果碰到两个或者多个相同的doc_id，进行树归并，树归并时当某个字段在多个相同的doc_id中都存在时则按照file_id最大的doc_id的值为准；墓碑标记不能消掉，除非新生成的文件在最后一层
+		// 归并如果碰到两个或者多个相同的doc_id，进行树归并，树归并时当某个字段在多个相同的doc_id中都存在时则按照file_id最大的doc_id的值为准
+		// 如果树归并时多个字段都被删除（删除标记时间戳<compaction.time），则将其置为null，也就是字段值不写入新的sstable中，将null掩码处置为0
 		while (!q.empty()) {
 			vector<size_t> parser_ids;
 			auto doc = q.top();
@@ -102,23 +97,119 @@ namespace BACH {
 			// 进行树归并
 			for (auto& parser_id : parser_ids) {
 				parsers[parser_id].getNowDocTreeStructure();
-				parsers[parser_id].getNowDocMetaData();
 			}
-			vector<uint16_t> new_sstable_doc_tree_structure;
-			vector<std::pair<uint16_t, uint16_t>> new_sstable_doc_metadata;
-			merging_tree(parsers, file_ids, parser_ids, new_sstable_doc_tree_structure, new_sstable_doc_metadata);
-			// todo() 将new_sstable_doc_tree_structure和new_sstable_doc_metadata写入到新的sstable中,以及doc_id和相关信息进行记录
+			// 清理单个json的临时变量
+			new_sstable_doc_tree_structure.clear();
+			new_sstable_doc_metadata.clear();
+			fa_point_list.clear();
+			prev_same_field_type_pos_in_json_pool.clear();
+			dp.clear();
+			
+			new_sstable_doc_metadata.push(std::make_pair(0, 0)); // 头节点是个虚拟节点，理论上不需要存，但是为了方便不易错以及把 new_sstable_doc_tree_structure 和 new_sstable_doc_metadata 一对一对齐，所以加了个空的当填充物 
+			fa_point_list.push_back(0); // 同样这个头节点已经没有父节点了，所以直接填0
+			merging_tree(parsers, file_ids, parser_ids, compaction.time);
+			sst_builder->writeSingelJsonTreeStructure(new_sstable_doc_tree_structure, new_sstable_doc_metadata);
+			
+			// 更新当前的doc_offset，以三元组(csr,field_type,field_value_pos_in_columnar_data)来代表一个树节点，doc_offset就是已经归并的树结构的三元组的个数之和
+			now_doc_offset += new_sstable_doc_tree_structure.size();
+
+			// 向 sst_builder 中的doc_id_list和doc_offset_list中添加数据
+			sst_builder->doc_id_list.push_back(doc.doc_id);
+			sst_builder->doc_offset_list.push_back(now_doc_offset);
 
 			for (auto& parser_id : parser_ids) {
 				parsers[parser_id].getNextDocMsg();
 				q.push(SingelDocInformation(parsers[parser_id].getNowDocId(), (size_t)parser_id, file_ids[parser_id]));
 			}
 		}
+		sst_builder->columnar_data_offset = sst_builder->getCurrentFileOffset();
+		
+		// 写入列存数据
+		for (size_t field_id = 0; field_id < columnar_data_correspond_parser_id_list.size(); field_id++) {
+			uint16_t field_count = 0;
+			uint64_t field_data_len = 0;
 
-		// todo() 整理整个新的sstable的信息，包括doc_id列表写入
-		temp_file_metadata->filter = sst_builder->ArrangeSSTableInfo(); //获取布隆过滤器filter
+			size_t cnt = 0;
+			// 判断是否是变长字段
+			bool is_variable_length_data = (collection_schema->fields[field_id].type == FieldType::STRING) 
+			|| (collection_schema->fields[field_id].type == FieldType::ARRAY)
+			|| (collection_schema->fields[field_id].type == FieldType::BINARY);
+
+			// 记录变长数据的offset，这个长度跟落盘次数是一致的，需要考虑删除标记的长度，因为删除标记（如果有）和data部分是一起落盘的
+			std::vector<sstable_offset_t> variable_length_data_offsets;
+			sstable_offset_t now_variable_length_data_offset = 0;
+			for (size_t j = 0; j < columnar_data_correspond_parser_id_list[field_id].size(); j++) {
+				if (columnar_data_is_deleted[field_id][j]) {
+					continue;
+				}
+				auto parser_id = columnar_data_correspond_parser_id_list[field_id][j];
+				auto [not_deleted, field_val] = getFieldValue(parsers[parser_id], field_id, collection_schema->fields[field_id].type, compaction.time);
+				
+				if (collection_schema->is_update_field[field_id]) { // 如果是更新字段，落盘的时候需要考虑删除标记
+					// 找到第一个为true的null掩码，此时这个掩码和当前getFieldValue获取的field_val的值是相匹配的，如果这个值因为删除标记需要删除的话，就直接变为null，所以需要改这个null_mask_list
+					while (!null_mask_list[field_id][cnt]) {
+						cnt++;
+					}
+					if (not_deleted) { // 如果没有被打上删除标记，就正常落盘
+						sst_builder->writeSingelFieldValue(field_id, field_val);
+						field_count ++;
+						field_data_len += field_val.size() + sizeof(time_t);
+						if (is_variable_length_data) {
+							now_variable_length_data_offset += field_val.size() + sizeof(time_t);
+						}
+					}
+					else { // 如果被打上删除标记，就只落盘null掩码，相当于变为null了
+						null_mask_list[field_id][cnt] = false;
+					}
+					cnt++;
+				}
+				else { // 如果是非更新字段，落盘的时候不需要考虑删除标记，getFieldValue获取的second就是field_val,first一定是true
+					sst_builder->writeSingelFieldValue(field_id, field_val);
+					field_count ++;
+					field_data_len += field_val.size();
+					if (is_variable_length_data) {
+						now_variable_length_data_offset += field_val.size();	
+					}
+				}
+				if (is_variable_length_data) {
+					variable_length_data_offsets.push_back(now_variable_length_data_offset);
+				}
+			}
+			// 如果是变长字段，落盘变长数据的offset列表；定长字段无offset，所以直接不用管定长字段
+			if (is_variable_length_data) {
+				sst_builder->writeVariableLengthDataOffsetList(field_id, variable_length_data_offsets);
+			}
+
+			// 落盘null掩码
+			sst_builder->writeNullMaskList(field_id, null_mask_list[field_id]);
+
+			// 落盘mask
+			sst_builder->writeMaskList(field_id, lca_list[field_id]);
+
+			sst_builder->field_type_count.push_back(field_count);
+			sst_builder->field_data_len.push_back(field_data_len);
+			sst_builder->field_type_include_null_count.push_back(null_mask_list[field_id].size());
+			sst_builder->field_type_offset_list.push_back(sst_builder->getCurrentFileOffset() - sst_builder->columnar_data_offset);
+		}
+		sst_builder->doc_msg_list_offset = sst_builder->getCurrentFileOffset();
+		// todo()落盘doc_id_list和doc_offset_list
+		sst_builder->writeDocIdLists();
+
+		sst_builder->columnar_data_offset_list_offset = sst_builder->getCurrentFileOffset();
+		// 落盘列存数据的offset_list
+		sst_build->writeRow(sst_builder->buildColumnarDataOffsetListRow());
+		// 在文件最后写入各行的offset和doc_count
+		sst_builder->doc_count = doc_id_list.size();
+		sst_builder->writeOffsetsAtEnd();
+
+		// 落盘文件信息
+		file_writer->flush();
+
+
+		// todo() 整理整个新的sstable的文件信息
+		temp_file_metadata->filter = sst_builder->GetSSTableDocBitmap(); //获取布隆过滤器filter
 		delete sst_builder;
-		temp_file_metadata->file_size = fw->file_size();
+		temp_file_metadata->file_size = file_writer->file_size();
 
 		VersionEdit* edit = new VersionEdit();
 		edit->EditFileList.push_back(std::move(*temp_file_metadata));
@@ -129,424 +220,301 @@ namespace BACH {
 		}
 		return edit;
 	}
-	idx_t FileManager::GetFileID(
-		label_t label, idx_t level, vertex_t src_b)
-	{
-		auto x = src_b / util::ClacFileSize(db->options, level);
-		if (FileNumList.size() <= label)
-			FileNumList.resize(label + 1);
-		if (FileNumList[label].size() <= level)
-			FileNumList[label].resize(level + 1);
-		if (FileNumList[label][level].size() <= x)
-			FileNumList[label][level].resize(x + 1, 0);
-		return FileNumList[label][level][x]++;
-	}
-
 
 	struct TreePointInformation {
-		size_t index_in_parser_ids;
-		size_t field_type_index;
-		FieldValue value;
+		size_t parser_id_in_parsers;
+		size_t field_id;
+		uint8_t not_leaf_value;
+		bool is_null;
+
+		/* 对于叶子节点 */
+		// 先按照field_id排序，然后field_id相同情况下，就先看是否is_null了，如果is_null就排在后面，如果is_null相同，就看not_leaf_value，not_leaf_value小的排在前面
+		// 其实如果is_null相同就无所谓了，因为这样not_leaf_value也一定是一样无意义的0，不会影响排序结果
+		// 排序同类型的，一定是not_null的在前面
+
+		/* 对于非叶子节点 */
+		// not_null的排在前面，非not_null的排在后面，not_null的按照not_leaf_value排序，如果not_leaf_value相同，就可以合并
+		// 如果非not_null，同理，其not_leaf_value肯定是一样的，因为都是没有意义的-1，所以也是进行合并
+		// 总结就是对于非叶子节点，非not_null的根据not_leaf_value，not_leaf_value一样的进行合并；not_null的就直接全合并，因为not_null只需要一个就行
 
 		friend bool operator< (const TreePointInformation& a, const TreePointInformation& b) {
-			if (a.field_type_index != b.field_type_index) {
-				return a.field_type_index < b.field_type_index;
+			if (a.field_id != b.field_id) {
+				return a.field_id < b.field_id;
 			}
-
-			// field_type相同，使用std::visit比较 value
-			return std::visit([](auto&& arg_a, auto&& arg_b) -> bool {
-				using T = std::decay_t<decltype(arg_a)>;
-				if constexpr (std::is_arithmetic_v<T> || std::is_same_v<T, bool>) {
-					return arg_a < arg_b;
-				} else if constexpr (std::is_same_v<T, std::string>) {
-					return arg_a < arg_b;
-				} else {
-					// fallback: 按variant index比较
-					return a.value.index() < b.value.index();
-				}
-			}, a.value, b.value);
+			if (a.is_null != b.is_null) {
+				return a.is_null > b.is_null;
+			}
+			return a.not_leaf_value < b.not_leaf_value;
 		}
 	};
-	// is_continue_to_merge用于当前对应的parser_id是否继续进行树合并;parser_ids用于记录当前需要进行树合并的parser_id(parser_id即为parsers的index);
-	void merging_tree(vector<DocumentSSTableParser>& parsers, vector<int16_t>& file_ids, vector<size_t> parser_ids, vector<uint_16_t>& new_sstable_doc_tree_structure, vector<std::pair<uint16_t, uint16_t>>& new_sstable_doc_metadata) {
+	// parser_ids用于记录当前需要进行树合并的parser_id(parser_id即为parsers的index);
+	void merging_tree(vector<DocumentSSTableParser>& parsers, vector<idx_t>& file_ids, vector<size_t>& parser_ids, time_t time) {
 		std::priority_queue<TreePointInformation> q;
 		std::vector<uint16_t> counts; 
+		counts.resize(parsers.size(), 0);
 		uint16_t child_node_count = 0;
+		// new_sstable_doc_tree_structure_size主要是为了之后改下面占位的这个地方的值的 
 		size_t new_sstable_doc_tree_structure_size = new_sstable_doc_tree_structure.size();
 		new_sstable_doc_tree_structure.push_back(0); // 先占个位置
-		for (int i = 0; i < parser_ids.size(); i++) {
+		for (size_t i = 0; i < parser_ids.size(); i++) {
 			auto now_parser = parsers[parser_ids[i]];
-			counts.push_back(now_parser.now_doc_tree_structure[now_parser.now_doc_tree_structure_index++]);
-			auto now_doc_metadata_field_index = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
-			auto field_type = schema->fields[now_doc_metadata_field_index].type;
-			// 获取FieldValue
-			FieldValue field_val = createFieldValue(now_parser, now_doc_metadata_field_index, field_type);	
-			TreePointInformation info{
-				i,
-				field_type,
-				field_val
-			};
-			q.push(info);
+			counts[parser_ids[i]] = now_parser.now_doc_tree_structure[now_parser.now_doc_tree_structure_index++];
+			auto now_field_id = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
+			if (collection_schema->is_leaf[now_field_id]) {
+				// 如果是叶子节点，就可以暂时不读Field Value值，因为归并的时候就可以不用区分了，非叶子节点可能会存在field id一样，但是value值不一样的，代表不同的group；
+				// 但是叶子节点，就不会存在这种情况，因为保证叶子节点是唯一的，也就是同一个非叶子结点下的叶子节点，field id都是不一样的，所以不需要通过value区分，只需要通过field id就可以区分。
+				TreePointInformation info{
+					parser_ids[i],
+					now_field_id,
+					0,
+					now_parser.getNextValueIsNull(now_field_id)
+				};
+				q.push(info);
+			}
+			else {
+				bool is_null = now_parser.getNextValueIsNull(now_field_id);
+				uint8_t field_val = -1;
+				if (!is_null) {
+					// 获取FieldValue,在非叶子结点，获取的value一定是uint8_t类型的，not_deleted(first)也一定会是true，所以可以直接获取second
+					field_val = getFieldValue(now_parser, now_field_id, FieldType::UINT8, time).second;
+				}
+				TreePointInformation info{
+					parser_ids[i],
+					now_field_id,
+					field_val,
+					is_null	
+				};
+				q.push(info);
+			}
 		}
 		while (!q.empty()) {
-			vector<size_t> next_to_merge_index;
+			vector<size_t> next_to_merge_parser_ids;
 			auto info = q.top();
 			q.pop();
 			child_node_count ++;
 			
-			auto now_parser = parsers[parser_ids[info.index_in_parser_ids]];
+			auto now_parser = parsers[info.parser_id_in_parsers];
 
 			// 说明当前已经遍历到叶子节点了
-			if (now_parser.now_doc_tree_structure[now_parser.now_doc_tree_structure_index] == 0) {
+			if (collection_schema->is_leaf[info.field_id]) {
 				vector<TreePointInformation> same_field_type_and_value_info;
 				same_field_type_and_value_info.push_back(info);
-				auto now_field_type_index = info.field_type_index;
-				while (!q.empty() && now_field_type_index == q.top().field_type_index) {
+				auto now_field_id = info.field_id;
+				while (!q.empty() && now_field_id == q.top().field_id) {
 					// 这些值，连带info.val，都应该放一起，按照file文件id找文件id最大的当正确最新值写入新的sstable中
 					same_field_type_and_value_info.push_back(q.top());
 					q.pop();
 				}
 				// 按照file_ids找文件id最大的当正确最新值写入新的sstable中
-				int16_t max_file_id = -1;
-				int16_t max_file_id_index = -1;
-				for (size_t i = 0; i < same_field_type_and_value_info.size(); i++) {
-					if (file_ids[parser_ids[same_field_type_and_value_info[i].index_in_parser_ids]] > max_file_id) {
-						max_file_id = file_ids[parser_ids[same_field_type_and_value_info[i].index_in_parser_ids]];
+				idx_t max_file_id = file_ids[same_field_type_and_value_info[0].parser_id_in_parsers];
+				size_t max_file_id_index = 0;
+				for (size_t i = 1; i < same_field_type_and_value_info.size(); i++) {
+					if (!same_field_type_and_value_info[i].is_null && file_ids[same_field_type_and_value_info[i].parser_id_in_parsers] > max_file_id) {
+						max_file_id = file_ids[same_field_type_and_value_info[i].parser_id_in_parsers];
 						max_file_id_index = i;
 					}
 				}
-				// todo()把same_field_type_and_value_info[max_file_id_index]的value写入到新的sstable中
-				// 写入后，返回一个数值，代表这个value在列存字段的offset,即offset_in_columnar_data
-				auto offset_in_columnar_data;
+				for (size_t i = 0; i < same_field_type_and_value_info.size(); i++) {
+					auto now_info = same_field_type_and_value_info[i];
+					if (i == max_file_id_index) {
+						if (!now_info.is_null) {
+							columnar_data_correspond_parser_id_list[now_info.field_id].push_back(now_info.parser_id_in_parsers);	
+							columnar_data_is_deleted[now_info.field_id].push_back(false);
+							null_mask_list[now_info.field_id].push_back(true);
+						}
+						else {
+							null_mask_list[now_info.field_id].push_back(false);
+						}
+						new_sstable_doc_tree_structure.push_back(0);
+						new_sstable_doc_metadata.push_back(std::make_pair(now_info.field_id, columnar_data_counts[now_info.field_id]));
+						fa_point_list.push_back(new_sstable_doc_tree_structure_size); // 这个节点是新加入的节点，所以父节点就是new_sstable_doc_tree_structure_size
+						find_lca(now_info.field_id, new_sstable_doc_metadata.size() - 1);
+						columnar_data_counts[now_info.field_id]++;
+					}
+					else {
+						if (!now_info.is_null) {
+							columnar_data_correspond_parser_id_list[now_info.field_id].push_back(now_info.parser_id_in_parsers);
+							columnar_data_is_deleted[now_info.field_id].push_back(true);
+						}
+					}
+				}
 
 				for (auto& info : same_field_type_and_value_info) {
-					auto now_parser = parsers[parser_id[info.index_in_parser_ids]];
-					now_parser.now_doc_tree_structure_index ++;
-					counts[info.index_in_parser_ids] --;
-					if(counts[info.index_in_parser_ids] == 0) {
+					auto now_parser = parsers[info.parser_id_in_parsers];
+					now_parser.now_doc_tree_structure_index ++; // 树结构指示的当前节点已经处理完了，所以到达下一个节点
+					counts[info.parser_id_in_parsers] --; // 计数器减一，如果减到0，则说明当前递归下的这个parser的所有孩子节点都已经处理完了
+					if(counts[info.parser_id_in_parsers] == 0) {
 						continue;
 					}
-					FieldValue field_val = createFieldValue(now_parser, now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first, info.field_type);
-					TreePointInformation new_info{
-						info.index_in_parser_ids,
-						now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first,
-						field_val
-					};
-					q.push(new_info);
+					auto now_field_id = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
+					if (collection_schema->is_leaf[now_field_id]) {
+						// 如果是叶子节点，就可以暂时不读Field Value值，因为归并的时候就可以不用区分了，非叶子节点可能会存在field id一样，但是value值不一样的，代表不同的group；
+						// 但是叶子节点，就不会存在这种情况，因为保证叶子节点是唯一的，也就是同一个非叶子结点下的叶子节点，field id都是不一样的，所以不需要通过value区分，只需要通过field id就可以区分。
+						TreePointInformation info{
+							info.parser_id_in_parsers,
+							now_field_id,
+							0,
+							now_parser.getNextValueIsNull(now_field_id)
+						};
+						q.push(info);
+					}
+					else {
+						bool is_null = now_parser.getNextValueIsNull(now_field_id);
+						uint8_t field_val = -1;
+						if (!is_null) {
+							// 获取FieldValue,在非叶子结点，获取的value一定是uint8_t类型的，not_deleted(first)也一定会是true，所以可以直接获取second
+							field_val = getFieldValue(now_parser, now_field_id, FieldType::UINT8, time).second;
+						}
+						TreePointInformation info{
+							info.parser_id_in_parsers,
+							now_field_id,
+							field_val,
+							is_null	
+						};
+						q.push(info);
+					}	
 				}
-				new_sstable_doc_tree_structure.push_back(0);
-				new_sstable_doc_metadata.push_back(std::make_pair(now_field_type_index, offset_in_columnar_data));
 			}
-			else { // 当前不是叶子节点,需要进行递归
-				next_to_merge_index.push_back(info.index_in_parser_ids);
-				while (!q.empty() && info.field_type_index == q.top().field_type_index && info.value == q.top().value) {
-					next_to_merge_index.push_back(q.top().index_in_parser_ids);
+			else { // 当前是非叶子节点,需要进行递归
+				next_to_merge_parser_ids.push_back(info.parser_id_in_parsers);
+				if (!info.is_null) {
+					columnar_data_correspond_parser_id_list[info.field_id].push_back(info.parser_id_in_parsers);
+					columnar_data_is_deleted[info.field_id].push_back(false);
+					null_mask_list[now_info.field_id].push_back(true);
+				}
+				else {
+					null_mask_list[now_info.field_id].push_back(false);
+				}
+				new_sstable_doc_metadata.push_back(std::make_pair(info.field_id, columnar_data_counts[info.field_id]));
+				fa_point_list.push_back(new_sstable_doc_tree_structure_size); // 这个节点是新加入的节点，所以父节点就是new_sstable_doc_tree_structure_size
+				find_lca(info.field_id, new_sstable_doc_metadata.size() - 1);
+				columnar_data_counts[info.field_id]++; // 只要columnar_data_is_deleted这里不为false，就可以++，因为这里代表有新的列存数据需要写入新的sstable中
+
+				while (!q.empty() && info.field_id == q.top().field_id && info.not_leaf_value == q.top().not_leaf_value) {
+					next_to_merge_parser_ids.push_back(q.top().parser_id_in_parsers);
+					if (!q.top().is_null) {
+					columnar_data_correspond_parser_id_list[q.top().field_id].push_back(q.top().parser_id_in_parsers);
+					columnar_data_is_deleted[q.top().field_id].push_back(true);
 					q.pop();
 				}
-				// todo() 把info.value写入到新的sstable中,同样返回一个数值，代表这个value在列存字段的offset,即offset_in_columnar_data
-				auto offset_in_columnar_data;
-				new_sstable_doc_metadata.push_back(std::make_pair(info.field_type_index, offset_in_columnar_data));
-				vector<size_t> next_to_merge_parser_ids;
-				for (auto& index : next_to_merge_index) {
-					next_to_merge_parser_ids.push_back(parser_ids[index]);
-				}
-				merging_tree(parsers, file_ids, next_to_merge_parser_ids, new_sstable_doc_tree_structure, new_sstable_doc_metadata);
-				for (auto& index : next_to_merge_index) {
-					auto now_parser = parsers[parser_ids[index]];
-					counts[index] --;
-					if(counts[index] == 0) {
+				merging_tree(parsers, file_ids, next_to_merge_parser_ids, time);
+				for (auto& parser_id : next_to_merge_parser_ids) {
+					auto now_parser = parsers[parser_id];
+					counts[parser_id] --; // 计数器减一，如果减到0，则说明当前递归下的这个parser的所有孩子节点都已经处理完了
+					if(counts[parser_id] == 0) {
 						continue;
 					}
-					FieldValue field_val = createFieldValue(now_parser, now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first, info.field_type);
-					TreePointInformation new_info{
-						index,
-						now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first,
-						field_val
-					};
-					q.push(new_info);
-				}	
+					auto now_field_id = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
+					if (collection_schema->is_leaf[now_field_id]) {
+						// 如果是叶子节点，就可以暂时不读Field Value值，因为归并的时候就可以不用区分了，非叶子节点可能会存在field id一样，但是value值不一样的，代表不同的group；
+						// 但是叶子节点，就不会存在这种情况，因为保证叶子节点是唯一的，也就是同一个非叶子结点下的叶子节点，field id都是不一样的，所以不需要通过value区分，只需要通过field id就可以区分。
+						TreePointInformation info{
+							parser_id,
+							now_field_id,
+							0,
+							now_parser.getNextValueIsNull(now_field_id)
+						};
+						q.push(info);
+					}
+					else {
+						bool is_null = now_parser.getNextValueIsNull(now_field_id);
+						uint8_t field_val = -1;
+						if (!is_null) {
+							// 获取FieldValue,在非叶子结点，获取的value一定是uint8_t类型的，not_deleted(first)也一定会是true，所以可以直接获取second
+							field_val = getFieldValue(now_parser, now_field_id, FieldType::UINT8, time).second;
+						}
+						TreePointInformation info{
+							parser_id,
+							now_field_id,
+							field_val,
+							is_null	
+						};
+						q.push(info);
+					}	
+				}
 			}
 		}
 		new_sstable_doc_tree_structure[new_sstable_doc_tree_structure_size] = child_node_count; // 之前是占位的0，现在改成正确值
 	}
 
-	FieldValue createFieldValue(DocumentSSTableParser& parser, size_t field_idx, FieldType field_type) {
+	// 当前遍历到了node_idx节点，是field_id类型的字段，需要找这个节点与之前相同字段类型的节点的LCA
+	void find_lca(size_t field_id, size_t node_idx) {
+		if (collection_schema->is_leaf[field_id]) { // 如果是叶子节点
+			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) { // 如果之前没有这个字段类型，说明上个此字段类型在前面的其他json串中
+				lca_list[field_id].push_back(0);
+			} else {
+				uint16_t l = prev_same_field_type_pos_in_json_pool[field_id];
+				uint16_t r = node_idx;
+				uint8_t tree_high = collection_schema->high[field_id];
+				l = fa_point_list[l];
+				r = fa_point_list[r];
+				tree_high--;
+				if (l == r) {
+					lca_list[field_id].push_back(tree_high);
+				} else if (dp.find(l << 16 + r) == dp.end()) {
+					auto x = l << 16 + r;
+					while(fa_point_list[l] != fa_point_list[r]){
+						l =	fa_point_list[l];
+						r = fa_point_list[r];
+						tree_high--;
+					}
+					dp[x] = tree_high;
+					lca_list[field_id].push_back(tree_high);
+				} else {	
+					lca_list[field_id].push_back(dp[l << 16 + r]);
+				}
+			}
+			prev_same_field_type_pos_in_json_pool[field_id] = node_idx;	
+		} else { // 如果是非叶子节点
+			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) {
+				lca_list[field_id].push_back(0);
+			} else {
+				uint16_t l = prev_same_field_type_pos_in_json_pool[field_id];
+				uint16_t r = node_idx;
+				uint8_t tree_high = collection_schema->high[field_id];
+				l = fa_point_list[l];
+				r = fa_point_list[r];
+				tree_high --;
+				if (dp.find(l << 16 + r) == dp.end()) {
+					while(fa_point_list[l] != fa_point_list[r]){
+						l =	fa_point_list[l];
+						r = fa_point_list[r];
+						tree_high--;
+					}
+					dp[prev_same_field_type_pos_in_json_pool[field_id] << 16 + node_idx] = tree_high;
+					lca_list[field_id].push_back(tree_high);
+				} else {
+					lca_list[field_id].push_back(dp[l << 16 + r]);
+				}
+			}
+			prev_same_field_type_pos_in_json_pool[field_id] = node_idx;
+		}
+	}
+
+	std::pair<bool, FieldValue> getFieldValue(DocumentSSTableParser& parser, size_t field_id, FieldType field_type, time_t time) {
 		switch (field_type) {
 			case FieldType::INT32:
-				return parser.getNowFieldValue<int32_t>(field_idx);
+				return parser.getNowFieldValue<int32_t>(field_id, time);
 			case FieldType::INT64:
-				return parser.getNowFieldValue<int64_t>(field_idx);
+				return parser.getNowFieldValue<int64_t>(field_id, time);
 			case FieldType::DOUBLE:
-				return parser.getNowFieldValue<double>(field_idx);
+				return parser.getNowFieldValue<double>(field_id, time);
 			case FieldType::BOOL:
-				return parser.getNowFieldValue<bool>(field_idx);
+				return parser.getNowFieldValue<bool>(field_id, time);
+			case FieldType::UINT8:
+				return parser.getNowFieldValue<uint8_t>(field_id, time);	
+			case FieldType::TIMESTAMP:
+				return parser.getNowFieldValue<int64_t>(field_id, time);
 			case FieldType::STRING:
 			case FieldType::ARRAY:
 			case FieldType::BINARY:
-				return parser.getNowFieldValue<std::string>(field_idx);
+				return parser.getNowFieldValue<std::string>(field_id, time);
 			case FieldType::NIL:
 			default:
-				return std::string{""};
+				return std::make_pair(false, FieldValue{});
 		}
 	}
-	*/
-
-	// 版本1 每次修改只能改一整个doc，合并时直接以file_id最大的doc为准
-
-	struct SingelDocInformation {
-		doc_t doc_id;
-		uint8_t parser_id;
-		int16_t file_id;
-		friend bool operator < (SingelDocInformation a, SingelDocInformation b)
-		{
-			if (a.doc_id == b.doc_id) {
-				return a.file_id < b.file_id;
-			}
-			return a.doc_id > b.doc_id;
-		}
-	};
-
-	// 为了有些便利，sstable_builder和file_writer混着用的，sstable_builder就是使用file_writer进行一些数据落盘操作，理论上应该全用sstable_builder封装好的
-	VersionEdit* FileManager::MergeSSTable(Compaction& compaction) {
-		std::vector<DocumentSSTableParser> parsers;
-		std::vector<int16_t> file_ids;
-		std::vector<std::vector<uint8_t>> columnar_data_correspond_parser_id_list; // 用于存放合并后的列存数据的情况，存储parser_id，用于指示字段列存的数据选用的哪个parser的数据，为了节省内存，所以用的是uint8_t，所以最多只允许256个parser合并
-		std::vector<std::vector<bool>> columnar_data_is_deleted;	 // 用于标记是否删除的列存数据，true表示删除，false表示保留，与columnar_data_correspond_parser_id_list对应
-		std::vector<field_value_pos_in_columnar_data_t> columnar_data_counts;
-		columnar_data_counts.resize(schema->fields.size(), 0);
-		columnar_data_correspond_parser_id_list.resize(schema->fields.size());
-		columnar_data_is_deleted.resize(schema->fields.size());
-
-		doc_offset_t doc_offset_now = 0;
-		
-		std::vector<doc_id_t> doc_id_list;
-		std::vector<doc_offset_t> doc_offset_list;
-
-		for (auto& file : compaction.file_list)
-		{
-			auto reader = db->ReaderCaches->find(file);
-			parsers.emplace_back(reader, db->options, db->CollectionSchema);
-			if (file->level == compaction.target_level)
-				file_ids.push_back(-db->options->FILE_MERGE_NUM - 10 + file->file_id);
-			else
-				file_ids.push_back(file->file_id + 1);
-		}
-
-		std::priority_queue<SingelDocInformation> q;
-		uint64_t new_sstable_doc_msg_list_offset = 0;
-		uint64_t new_sstable_doc_tree_structure_offset = 0;
-		uint64_t new_sstable_doc_columnar_data_offset = 0;
-		uint64_t new_sstable_doc_columnar_data_offset_list_offset = 0;
-		std::vector<uint64_t>new_sstable_field_type_offset_list;
-		for (size_t i = 0; i < parsers.size(); i++)
-		{
-			if(parsers[i].getNextDocMsg()) {
-				q.push(SingelDocInformation(parsers[i].getNowDocId(), (uint8_t)i, file_ids[i]));
-			}
-		}
-		auto label_id = compaction.label_id;
-		auto file_id = compaction.file_id;
-		auto temp_file_metadata = new FileMetaData(label_id,
-			compaction.target_level, compaction.doc_id_b,
-			file_id, db->Labels->GetLabelName(label_id));
-		std::string file_name = temp_file_metadata->file_name;
-		auto file_writer = std::make_shared<FileWriter>(db->options->STORAGE_DIR + "/" + file_name);
-		auto sst_builder = new SSTableBuilder(file_writer, db->options);
-		sst_builder->setSchema(db->CollectionSchema);
-		// 归并
-		// 归并如果碰到两个或者多个相同的doc_id，以file_id最大的doc为准
-		while (!q.empty()) {
-			auto doc = q.top();
-			q.pop();
-			doc_id_list.push_back(doc.doc_id);
-			doc_offset_now += parsers[doc.parser_id].now_doc_tree_structure.size();
-			doc_offset_list.push_back(doc_offset_now);
-
-			AnalysisDoc(parsers[doc.parser_id], doc.parser_id, false, file_writer, columnar_data_correspond_parser_id_list, columnar_data_is_deleted, columnar_data_counts);
-			parsers[doc.parser_id].getNextDocMsg();
-			q.push(SingelDocInformation(parsers[doc.parser_id].getNowDocId(), doc.parser_id, doc.file_id));
-			while (!q.empty() && doc.doc_id == q.top().doc_id) {
-				auto top_doc = q.top();
-				q.pop();
-				AnalysisDoc(parsers[top_doc.parser_id], top_doc.parser_id, true, file_writer, columnar_data_correspond_parser_id_list, columnar_data_is_deleted, columnar_data_counts);
-				parsers[top_doc.parser_id].getNextDocMsg();
-				q.push(SingelDocInformation(parsers[top_doc.parser_id].getNowDocId(), top_doc.parser_id, top_doc.file_id));
-			}
-		}
-
-		sst_builder->doc_count = doc_id_list.size();
-
-		// 落盘列存数据和掩码
-		sst_builder->columnar_data_offset = file_writer->getCurrentOffset();
-		std::string columnar_data_string_buffer;
-		for(int i = 0; i < schema->fields.size(); i++) {
-			auto field_type = schema->fields[i].type;
-			for(int j = 0; j < columnar_data_correspond_parser_id_list[i].size(); j++) {
-				auto parser_id = columnar_data_correspond_parser_id_list[i][j];
-				auto is_deleted = columnar_data_is_deleted[i][j];
-				if(!is_deleted) {
-					// 记录列存数据的个数
-					sst_builder->field_type_count[i]++;
-				}
-				//auto field_value = parsers[parser_id].getNextFieldValue(i);
-				switch(field_type) {
-					case FieldType::INT32:
-						auto field_value = parsers[parser_id].getNextFieldValue<int32_t>(i);
-						if(!is_deleted) {
-							util::PutFixed(columnar_data_string_buffer, field_value);
-							if(columnar_data_string_buffer.size() >= db->options->WRITE_BUFFER_SIZE) {
-								file_writer->append(columnar_data_string_buffer);
-								columnar_data_string_buffer.clear();
-							}
-						}
-						break;
-					case FieldType::INT64:
-						auto field_value = parsers[parser_id].getNextFieldValue<int64_t>(i);
-						if(!is_deleted) {
-							util::PutFixed(columnar_data_string_buffer, field_value);
-							if(columnar_data_string_buffer.size() >= db->options->WRITE_BUFFER_SIZE) {
-								file_writer->append(columnar_data_string_buffer);
-								columnar_data_string_buffer.clear();
-							}
-						}
-						break;
-					case FieldType::DOUBLE:
-						auto field_value = parsers[parser_id].getNextFieldValue<double>(i);
-						if(!is_deleted) {
-							util::PutFixed(columnar_data_string_buffer, field_value);
-							if(columnar_data_string_buffer.size() >= db->options->WRITE_BUFFER_SIZE) {
-								file_writer->append(columnar_data_string_buffer);
-								columnar_data_string_buffer.clear();
-							}
-						}
-						break;
-					case FieldType::BOOL:
-						auto field_value = parsers[parser_id].getNextFieldValue<bool>(i);
-						if(!is_deleted) {
-							util::PutFixed(columnar_data_string_buffer, field_value);
-							if(columnar_data_string_buffer.size() >= db->options->WRITE_BUFFER_SIZE) {
-								file_writer->append(columnar_data_string_buffer);
-								columnar_data_string_buffer.clear();
-							}
-						}
-						break;
-					case FieldType::ARRAY:
-					case FieldType::BINARY:
-					case FieldType::STRING:
-						auto field_value = parsers[parser_id].getNextFieldValue<std::string>(i);
-						if(!is_deleted) {
-							util::PutFixed(columnar_data_string_buffer, field_value);
-							if(columnar_data_string_buffer.size() >= db->options->WRITE_BUFFER_SIZE) {
-								file_writer->append(columnar_data_string_buffer);
-								columnar_data_string_buffer.clear();
-							}
-						}
-						break;
-					default:
-						break;
-				}
-			}
-
-			// 落盘掩码,parser有专门读掩码的函数getNextMask
-			vector<uint8_t> count.resize(schema->fields.size(), 0); // 用于计数的，每到8就读一个新的掩码uint8_t
-			uint8_t write_disk_mask_count = 0; // 用于计数的，每到8就落盘一个掩码，然后清零
-			vector<uint8_t> mask(schema->fields.size(), 0); // 读到的掩码
-			uint8_t wirte_disk_mask = 0; // 要落盘的掩码
-			for(int j = 0; j < schema->high[i]; j++) {
-				for (int k = 0; k < columnar_data_correspond_parser_id_list[i].size(); k++) {
-					auto parser_id = columnar_data_correspond_parser_id_list[i][k];
-					auto is_deleted = columnar_data_is_deleted[i][k];
-					if(count[parser_id] == 0) {
-						mask[parser_id] = parsers[parser_id].getNextFieldValue<uint8_t>(i);
-					}
-					
-					if(!is_deleted) {
-						wirte_disk_mask = wirte_disk_mask | ((mask[parser_id] >> (7 - count[parser_id])) & 1);
-						write_disk_mask_count = (write_disk_mask_count + 1) % 8;
-						if(write_disk_mask_count == 0) {
-							util::PutFixed(columnar_data_string_buffer, wirte_disk_mask);
-							if(columnar_data_string_buffer.size() >= db->options->WRITE_BUFFER_SIZE) {
-								file_writer->append(columnar_data_string_buffer);
-								columnar_data_string_buffer.clear();
-							}
-							wirte_disk_mask = 0;
-						}
-						else {
-							wirte_disk_mask <<= 1;
-						}
-					}
-					count[parser_id] = (count[parser_id] + 1) % 8;
-				}
-			}
-			if(write_disk_mask_count != 0) {
-				util::PutFixed(columnar_data_string_buffer, wirte_disk_mask << (7 - write_disk_mask_count));
-			}
-			file_writer->append(columnar_data_string_buffer);
-
-			// 记录列存数据的offset
-			sst_builder->field_type_offset_list[i] = file_writer->getCurrentOffset() - sst_builder->columnar_data_offset;
-		}
-		
-		// 落盘doc_id_list和doc_offset_list
-		sst_builder->doc_msg_list_offset = file_writer->getCurrentOffset();
-		sst_builder->doc_id_list = doc_id_list;
-		sst_builder->doc_offset_list = doc_offset_list;
-		sst_builder->doc_count = doc_id_list.size();
-		sst_builder->WriteDocIdLists();
-		
-
-		// 写入列存字段的offset信息
-		sst_builder->columnar_data_offset_list_offset = file_writer->getCurrentOffset();
-		sst_builder->WriteRow(sst_builder->buildColumnarDataOffsetListRow());
-
-		// 写入各种offset和doc_count
-		sst_builder->WriteOffsetsAtEnd();
-		// 把未落盘的数据落盘
-		file_writer->flush();
-
-		// bitmap过滤器,过滤当前sstable中是否有某个doc_id
-		temp_file_metadata->filter = sst_builder->GetSSTableDocBitmap(); //获取bitmap
-		delete sst_builder;
-		temp_file_metadata->file_size = fw->file_size();
-
-		VersionEdit* edit = new VersionEdit();
-		edit->EditFileList.push_back(std::move(*temp_file_metadata));
-		for (auto& file : compaction.file_list)
-		{
-			edit->EditFileList.push_back(std::move(*file));
-			edit->EditFileList.back().deletion = true;
-		}
-		return edit;
-	}
-	// 解析当前parser的当前doc，并将tree_structure写入到新的sstable中，并对列存数据进行记录
-	void AnalysisDoc(DocumentSSTableParser& parser, uint8_t parser_id, bool is_deleted, std::shared_ptr<FileWriter> file_writer, 
-		std::vector<std::vector<uint8_t>>& columnar_data_correspond_parser_id_list, std::vector<std::vector<bool>>& columnar_data_is_deleted,  
-		std::vector<field_value_pos_in_columnar_data_t>& columnar_data_counts) {
-		parser.getNowDocTreeStructure();
-
-		std::string tree_structure_string;
-		if(is_deleted) {
-			for(int i = 0; i < parser.now_doc_tree_structure.size(); i++) {
-				tree_structure_t tree_structure = parser.now_doc_tree_structure[i];
-				field_type_t field_type = parser.now_doc_metadata[i].first;
-				field_value_pos_in_columnar_data_t field_value_pos_in_columnar_data = columnar_data_counts[field_type]++;
-				util::PutFixed(tree_structure_string, tree_structure);
-				util::PutFixed(tree_structure_string, field_type);
-				util::PutFixed(tree_structure_string, field_value_pos_in_columnar_data);
-				columnar_data_correspond_parser_id_list[field_type].push_back(parser_id);
-				columnar_data_is_deleted[field_type].push_back(true);
-			}
-			file_writer->append(tree_structure_string);
-		}
-		else {
-			for(int i = 0; i < parser.now_doc_tree_structure.size(); i++) {
-				field_type_t field_type = parser.now_doc_metadata[i].first;
-				columnar_data_correspond_parser_id_list[field_type].push_back(parser_id);
-				columnar_data_is_deleted[field_type].push_back(false);
-			}
-		}
-
-	}
+	
 
 	idx_t FileManager::GetFileID(
 		collection_id_t collection_id, idx_t level, doc_id_t doc_id_b)

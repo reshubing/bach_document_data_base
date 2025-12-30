@@ -41,8 +41,11 @@ namespace BACH
 		field_mask_buffer_pos.resize(field_num_in_doc_schema, 0);
 		field_mask_buffer_len.resize(field_num_in_doc_schema, 0);
 		field_mask_now_pos.resize(field_num_in_doc_schema, 0);
+		field_null_mask_now_value.resize(field_num_in_doc_schema, 0);
+		field_cnt.resize(field_num_in_doc_schema, 0);
 		
-		size_t offset_info_size = (3 + field_num_in_doc_schema) * sizeof(sstable_offset_t) + field_num_in_doc_schema * sizeof(uint16_t) + sizeof(uint32_t); // 3个偏移量+ field_num_in_doc_schema个字段的数据个数+ field_num_in_doc_schema个字段的offset + doc_count
+		size_t offset_info_size = 3 * sizeof(sstable_offset_t) + field_num_in_doc_schema * (sizeof(uint16_t) + sizeof(uint64_t) + sizeof(uint16_t) + sizeof(sstable_offset_t)) + sizeof(size_t); 
+		// 3个偏移量+ field_num_in_doc_schema个字段的数据个数+ field_num_in_doc_schema个字段的数据部分长度+ field_num_in_doc_schema个字段包含null的数据个数+ field_num_in_doc_schema个字段的offset + doc_count
 		size_t offset_pos = reader->file_size() - offset_info_size;
 
 
@@ -59,6 +62,10 @@ namespace BACH
 		for (size_t i = 0; i < field_num_in_doc_schema; ++i) {
 			field_type_count.push_back(util::GetDecodeFixed<uint16_t>(offset_buffer.data() + offset));
 			offset += sizeof(uint16_t);
+			field_data_len.push_back(util::GetDecodeFixed<uint64_t>(offset_buffer.data() + offset));
+			offset += sizeof(uint64_t);
+			field_type_include_null_count.push_back(util::GetDecodeFixed<uint16_t>(offset_buffer.data() + offset));
+			offset += sizeof(uint16_t);
 			field_type_offset_list.push_back(util::GetDecodeFixed<sstable_offset_t>(offset_buffer.data() + offset));
 			offset += sizeof(sstable_offset_t);
 		}
@@ -72,8 +79,8 @@ namespace BACH
 		offset += sizeof(sstable_offset_t);
 
 
-		doc_count = util::GetDecodeFixed<uint32_t>(offset_buffer.data() + offset);
-		offset += sizeof(uint32_t);
+		doc_count = util::GetDecodeFixed<size_t>(offset_buffer.data() + offset);
+		offset += sizeof(size_t);
 	}
 
 	std::shared_ptr<DocumentEntry> DocumentSSTableParser::getDocumentEntry(doc_id_t doc_id) {
@@ -138,6 +145,10 @@ namespace BACH
 						json_content.append(getFixedLengthFieldValueByPosInColumnarData<int64_t>(field_type_list[i], field_value_pos_in_columnar_data_list[i]));
 						break;
 					}
+					case FieldType::UINT8: {
+						json_content.append(getFixedLengthFieldValueByPosInColumnarData<uint8_t>(field_type_list[i], field_value_pos_in_columnar_data_list[i]));
+						break;
+					}
 					default: {
 						break;
 					}
@@ -184,7 +195,7 @@ namespace BACH
 
 	bool DocumentSSTableParser::getNowDocTreeStructure()
 	{
-		if (doc_cnt_now >= doc_count)
+		if (doc_cnt_now > doc_count)
 		{
 			return false;
 		}
@@ -214,49 +225,68 @@ namespace BACH
 		return true;
 	}
 
-	bool DocumentSSTableParser::getNextMask(field_type_t field_idx)
+	void DocumentSSTableParser::getNextNullMask(field_type_t field_id)
 	{
-		if (field_offset_now_pos[field_idx] >= field_type_count[field_idx]) {
+		if (field_offset_now_pos[field_id] >= field_type_count[field_id]) {
 			return false;
 		}
-		if (field_mask_now_pos[field_idx] >= field_mask_buffer_len[field_idx]) {
-			ReadFieldMaskBuffer(field_idx);
+		if (field_mask_now_pos[field_id] >= field_mask_buffer_len[field_id]) {
+			ReadFieldNullMaskBuffer(field_id);
 		}
 
-		field_mask_now_value[field_idx] = util::GetDecodeFixed<uint8_t>(field_mask_read_buffer.data() + field_mask_buffer_pos[field_idx]);
-		field_mask_buffer_pos[field_idx] += sizeof(uint8_t);
-		field_mask_now_pos[field_idx]++;
+		field_null_mask_now_value[field_id] = util::GetDecodeFixed<uint8_t>(field_null_mask_read_buffer.data() + field_null_mask_buffer_pos[field_id]);
+		field_null_mask_buffer_pos[field_id] += sizeof(uint8_t);
+		field_null_mask_now_pos[field_id]++;
 
 		return true;
 	}
 
+	bool DocumentSSTableParser::getNextValueIsNull(field_type_t field_id)
+	{
+		bool flag = true;
+		if (field_null_mask_cnt == 0) {
+			getNextNullMask(field_id);
+		} 
+
+		if (field_null_mask_now_value[field_id] & (1 << (7 - field_null_mask_cnt[field_id]))) {
+			flag = false;
+		}
+
+		field_null_mask_cnt[field_id]++;
+		if(field_null_mask_cnt[field_id] == 8) {
+			field_null_mask_cnt[field_id] = 0;
+		}
+
+		return flag;
+	} 
+
 	// 为了兼容树合并的那个版本，所以用这个函数，每次调用都会获取当前字段类型下一个字段的值，当前字段的计数index会自动++
 	template<typename T>
-	T DocumentSSTableParser::getNextFieldValue(field_type_t field_idx)
+	std::pair<bool, T> DocumentSSTableParser::getNextFieldValue(field_type_t field_id, time_t time)
 	{
-		return getNowFieldValue<T>(field_idx);
+		return getNowFieldValue<T>(field_id, time);
 	}
 
 	template<typename T>
-	T DocumentSSTableParser::getNowFieldValue(field_type_t field_idx)
+	std::pair<bool, T> DocumentSSTableParser::getNowFieldValue(field_type_t field_id, time_t time)
 	{
 		// 检查字段索引是否有效
-		if (field_idx >= schema->fields.size()) {
+		if (field_id >= schema->fields.size()) {
 			if constexpr (std::is_same_v<T, std::string>) {
-				return "";
+				return std::make_pair(false, "");
 			} else {
-				return T{};
+				return std::make_pair(false, T{});
 			}
 		}
 
-		FieldType field_type = schema->fields[field_idx].type;
+		FieldType field_type = schema->fields[field_id].type;
 
 		// 检查当前字段遍历的位置是否超过字段数据个数
-		if (field_offset_now_pos[field_idx] >= field_type_count[field_idx]) {
+		if (field_offset_now_pos[field_id] >= field_type_count[field_id]) {
 			if constexpr (std::is_same_v<T, std::string>) {
-				return "";
+				return std::make_pair(false, "");
 			} else {
-				return T{};
+				return std::make_pair(false, T{});
 			}
 		}
 
@@ -266,92 +296,98 @@ namespace BACH
 			case FieldType::ARRAY:
 			case FieldType::BINARY: {
 				// 变长数据：需要读取offset表和实际数据，返回std::string
-				return getNowVariableLengthFieldValue(field_idx);
+				return getNowVariableLengthFieldValue(field_id, time);
 			}
 			case FieldType::INT64: {
-				return getFixedLengthFieldValue<int64_t>(field_idx);
+				return getFixedLengthFieldValue<int64_t>(field_id, time);
 			}
 			case FieldType::INT32: {
-				return getFixedLengthFieldValue<int32_t>(field_idx);
+				return getFixedLengthFieldValue<int32_t>(field_id, time);
 			}
 			case FieldType::DOUBLE: {
-				return getFixedLengthFieldValue<double>(field_idx);
+				return getFixedLengthFieldValue<double>(field_id, time);
 			}
 			case FieldType::BOOL: {
-				return getFixedLengthFieldValue<bool>(field_idx);
+				return getFixedLengthFieldValue<bool>(field_id, time);
 			}
 			case FieldType::TIMESTAMP: {
-				return getFixedLengthFieldValue<int64_t>(field_idx);
+				return getFixedLengthFieldValue<int64_t>(field_id, time);
+			}
+			case FieldType::UINT8: {
+				return getFixedLengthFieldValue<uint8_t>(field_id, time);
 			}
 			default:
 				if constexpr (std::is_same_v<T, std::string>) {
-					return "";
+					return std::make_pair(false, "");
 				} else {
-					return T{};
+					return std::make_pair(false, T{});
 				}
 		}
 	}
 
 	// 获取变长字段的值
-	std::string DocumentSSTableParser::getNowVariableLengthFieldValue(field_type_t field_idx)
+	std::pair<bool, std::string> DocumentSSTableParser::getNowVariableLengthFieldValue(field_type_t field_id, time_t time)
 	{
 		// 计算字段数据在文件中的起始位置
-		uint64_t field_start_offset = columnar_data_offset;
-		if (field_idx > 0) {
-			field_start_offset += field_type_offset_list[field_idx - 1];
+		sstable_offset_t field_start_offset = columnar_data_offset;
+		if (field_id > 0) {
+			field_start_offset += field_type_offset_list[field_id - 1];
 		}
-
-		// 计算offset表的大小
-		size_t offset_table_size = field_type_count[field_idx] * sizeof(uint32_t);
 
 		// 读取offset表
-		if (field_offset_buffer_pos[field_idx] >= field_offset_buffer_len[field_idx]) {
-			ReadFieldOffsetBuffer(field_idx);
+		if (field_offset_buffer_pos[field_id] >= field_offset_buffer_len[field_id]) {
+			ReadFieldOffsetBuffer(field_id);
 		}
 
-		// 从offset表中获取当前和下一个offset,此时field_idx的列存数据范围为[field_offset_last_value[field_idx], current_offset)
-		uint32_t current_offset = util::GetDecodeFixed<uint32_t>(
-			field_offset_read_buffers[field_idx].data() + field_offset_now_pos[field_idx] * sizeof(uint32_t));
+		// 从offset表中获取当前和下一个offset,此时field_id的列存数据范围为[field_offset_last_value[field_id], current_offset)
+		sstable_offset_t current_offset = util::GetDecodeFixed<sstable_offset_t>(
+			field_offset_read_buffers[field_id].data() + field_offset_now_pos[field_id] * sizeof(sstable_offset_t));
 
-		field_offset_now_pos[field_idx] ++;
+		field_offset_now_pos[field_id] ++;
 
-		// 计算数据在文件中的位置
-		uint64_t data_start_offset = field_start_offset + offset_table_size + field_offset_last_value[field_idx];
-		size_t data_size = current_offset - field_offset_last_value[field_idx];
-
+		size_t data_size = current_offset - field_offset_last_value[field_id];
 
 		std::string data_result;
 		// 读取实际数据
-		while (field_data_buffer_pos[field_idx] + data_size >=  field_data_buffer_len[field_idx]) {
-			data_result += field_data_read_buffers[field_idx].substr(field_data_buffer_pos[field_idx], field_data_buffer_len[field_idx] - field_data_buffer_pos[field_idx]);
-			data_size -= field_data_buffer_len[field_idx] - field_data_buffer_pos[field_idx];
-			field_data_now_pos[field_idx] += field_data_buffer_len[field_idx] - field_data_buffer_pos[field_idx];
-			ReadVariableLengthFieldDataBuffer(field_idx);
+		while (field_data_buffer_pos[field_id] + data_size >=  field_data_buffer_len[field_id]) {
+			data_result += field_data_read_buffers[field_id].substr(field_data_buffer_pos[field_id], field_data_buffer_len[field_id] - field_data_buffer_pos[field_id]);
+			data_size -= field_data_buffer_len[field_id] - field_data_buffer_pos[field_id];
+			field_data_now_pos[field_id] += field_data_buffer_len[field_id] - field_data_buffer_pos[field_id];
+			ReadVariableLengthFieldDataBuffer(field_id);
 		}
 
-		data_result += field_data_read_buffers[field_idx].substr(field_data_buffer_pos[field_idx], data_size);
-		field_data_now_pos[field_idx] += data_size;
-		field_data_buffer_pos[field_idx] += data_size;
+		data_result += field_data_read_buffers[field_id].substr(field_data_buffer_pos[field_id], data_size);
+		field_data_now_pos[field_id] += data_size;
+		field_data_buffer_pos[field_id] += data_size;
 
-		field_offset_last_value[field_idx] = current_offset;
+		field_offset_last_value[field_id] = current_offset;
 
-		return data_result;
+		// 如果这个字段是更新字段，则需要把时间戳提取出来
+		if (document_schema->is_update_field[field_id]) {
+			time_t update_time;
+			memcpy(&update_time, data_result.data() + data_result.size() - sizeof(time_t), sizeof(time_t));
+			if (update_time != 0 && update_time <= time) {
+				return std::make_pair(false, "");
+			}
+		}
+		data_result.resize(data_result.size() - sizeof(time_t));
+		return std::make_pair(true, data_result);
 	}
 
 	// todo() 获取变长字段的值通过pos在columnar_data中的位置
-	std::string DocumentSSTableParser::getVariableLengthFieldValueByPosInColumnarData(field_type_t field_idx, field_value_pos_in_columnar_data_t field_value_pos_in_columnar_data, uint16_t field_type_count)
+	std::string DocumentSSTableParser::getVariableLengthFieldValueByPosInColumnarData(field_type_t field_id, field_value_pos_in_columnar_data_t field_value_pos_in_columnar_data, uint16_t field_type_count)
 	{
 		// 对于变长字段，先获取offset，然后根据offset读取数据
-		uint32_t offset_begin, offset_end;
-		size_t read_pos = columnar_data_offset + field_value_pos_in_columnar_data * sizeof(uint32_t);
+		sstable_offset_t offset_begin, offset_end;
+		size_t read_pos = columnar_data_offset + field_data_len[field_id] + field_value_pos_in_columnar_data * sizeof(sstable_offset_t);
 
 		if(field_value_pos_in_columnar_data == 0) {
 			offset_begin = 0;
-			reader->fread(&offset_end, sizeof(uint32_t), read_pos);
+			reader->fread(&offset_end, sizeof(sstable_offset_t), read_pos);
 		} else {
-			// 一次读取两个连续的uint32_t值
-			uint32_t offsets[2];
-			reader->fread(offsets, sizeof(uint32_t) * 2, read_pos - sizeof(uint32_t));
+			// 一次读取两个连续的sstable_offset_t值
+			sstable_offset_t offsets[2];
+			reader->fread(offsets, sizeof(sstable_offset_t) * 2, read_pos - sizeof(sstable_offset_t));
 			offset_begin = offsets[0];
 			offset_end = offsets[1];
 		}
@@ -363,42 +399,55 @@ namespace BACH
 
 		std::string data_result;
 		data_result.resize(data_size);
-		size_t data_base_offset = columnar_data_offset + field_type_count * sizeof(uint32_t);
+		size_t data_base_offset = columnar_data_offset;
 		reader->fread(data_result.data(), data_size, data_base_offset + offset_begin);
 		return std::move(data_result);  // 使用移动语义避免拷贝构造
 	}
 
 	// 获取定长字段的值
 	template<typename T>
-	T DocumentSSTableParser::getFixedLengthFieldValue(field_type_t field_idx)
+	std::pair<bool, T> DocumentSSTableParser::getFixedLengthFieldValue(field_type_t field_id, time_t time)
 	{
 		// 计算字段数据在文件中的起始位置
 		uint64_t field_start_offset = columnar_data_offset;
-		if (field_idx > 0) {
-			field_start_offset += field_type_offset_list[field_idx - 1];
+		if (field_id > 0) {
+			field_start_offset += field_type_offset_list[field_id - 1];
 		}
 
 		// 计算数据在文件中的位置
-		uint64_t data_offset = field_start_offset + field_offset_now_pos[field_idx] * sizeof(T);
+		uint64_t data_offset = field_start_offset + field_offset_now_pos[field_id] * sizeof(T);
 
-		field_offset_now_pos[field_idx] ++;
+		field_offset_now_pos[field_id] ++;
 
 		// 读取数据
 		T value;
-		if (field_data_buffer_pos[field_idx] + sizeof(T) >=  field_data_buffer_len[field_idx]) {
-			ReadFixedLengthFieldDataBuffer(field_idx);
+		if (document_schema->is_update_field[field_id]) {
+			if (field_data_buffer_pos[field_id] + sizeof(T) + sizeof(time_t) >=  field_data_buffer_len[field_id]) {
+				ReadFixedLengthFieldDataBuffer(field_id);
+			}
+			value =	util::GetDecodeFixed<T>(field_data_read_buffers[field_id].data() + field_data_buffer_pos[field_id]);
+			time_t update_time = util::GetDecodeFixed<time_t>(field_data_read_buffers[field_id].data() + field_data_buffer_pos[field_id] + sizeof(T));
+			field_data_buffer_pos[field_id] += sizeof(T) + sizeof(time_t);
+			field_data_now_pos[field_id] += sizeof(T) + sizeof(time_t);
+			if (update_time != 0 && update_time <= time) {
+				return std::make_pair(false, T{});
+			}
+		}
+		else {
+			if (field_data_buffer_pos[field_id] + sizeof(T) >=  field_data_buffer_len[field_id]) {
+				ReadFixedLengthFieldDataBuffer(field_id);
+			}
+			value =	util::GetDecodeFixed<T>(field_data_read_buffers[field_id].data() + field_data_buffer_pos[field_id]);
+			field_data_buffer_pos[field_id] += sizeof(T);
+			field_data_now_pos[field_id] += sizeof(T);
 		}
 
-		value =	util::GetDecodeFixed<T>(field_data_read_buffers[field_idx].data() + field_data_buffer_pos[field_idx]);
-		field_data_buffer_pos[field_idx] += sizeof(T);
-		field_data_now_pos[field_idx] += sizeof(T);
-
-		return value;
+		return std::make_pair(true, value);
 	}
 
 	// todo() 获取定长字段的值通过pos在columnar_data中的位置
 	template<typename T>
-	T DocumentSSTableParser::getFixedLengthFieldValueByPosInColumnarData(field_type_t field_idx, field_value_pos_in_columnar_data_t field_value_pos_in_columnar_data)
+	T DocumentSSTableParser::getFixedLengthFieldValueByPosInColumnarData(field_type_t field_id, field_value_pos_in_columnar_data_t field_value_pos_in_columnar_data)
 	{
 		T value;
 		reader->fread(&value, sizeof(T), columnar_data_offset + field_value_pos_in_columnar_data * sizeof(T));
@@ -423,15 +472,15 @@ namespace BACH
 		}
 	}
 
-	void DocumentSSTableParser::ReadFieldMaskBuffer(field_type_t field_idx)
+	void DocumentSSTableParser::ReadFieldNullMaskBuffer(field_type_t field_id)
 	{
-		size_t read_size = std::min(options->READ_BUFFER_SIZE, (schema->fields[field_idx].high * field_type_count[field_idx] + 7) / 8  - field_mask_now_pos[field_idx]);
-		field_mask_buffer_pos[field_idx] = 0;
-		field_mask_buffer_len[field_idx] = read_size;
+		size_t read_size = std::min(options->READ_BUFFER_SIZE, (field_type_include_null_count[field_id] + 7) / 8  - field_mask_now_pos[field_id]);
+		field_mask_buffer_pos[field_id] = 0;
+		field_mask_buffer_len[field_id] = read_size;
 		field_mask_read_buffer.clear();
 		field_mask_read_buffer.resize(read_size);
 
-		size_t read_pos = field_mask_offset + field_mask_now_pos[field_idx];
+		size_t read_pos = field_mask_offset + field_mask_now_pos[field_id];
 		if (!reader->fread(field_mask_read_buffer.data(), read_size, read_pos))
 		{
 			std::cout << "read fail field mask buffer" << std::endl;
@@ -445,7 +494,7 @@ namespace BACH
 		size_t read_pos = tree_structure_offset + doc_offset_last * singel_data_size + tree_structure_now_pos * singel_data_size;
 
 		tree_structure_buffer_pos = 0;
-		tree_structure_buffer_len = (std::min(options->READ_BUFFER_SIZE , metadata_offset - read_pos)) / singel_data_size * singel_data_size;
+		tree_structure_buffer_len = (std::min(options->READ_BUFFER_SIZE , columnar_data_offset - read_pos)) / singel_data_size * singel_data_size;
 		tree_structure_read_buffer.clear();
 		tree_structure_read_buffer.resize(tree_structure_buffer_len);
 
@@ -456,26 +505,29 @@ namespace BACH
 		}
 	}
 
-	void DocumentSSTableParser::ReadFixedLengthFieldDataBuffer(field_type_t field_idx)
+	void DocumentSSTableParser::ReadFixedLengthFieldDataBuffer(field_type_t field_id)
 	{
 		// 计算字段数据在文件中的起始位置
 		uint64_t field_start_offset = columnar_data_offset;
-		if (field_idx > 0) {
-			field_start_offset += field_type_offset_list[field_idx - 1];
+		if (field_id > 0) {
+			field_start_offset += field_type_offset_list[field_id - 1];
 		}
 
+		// 计算总掩码大小(null掩码和对每层掩码的大小总和)
+		size_t mask_size = field_type_include_null_count[field_id] * sizeof(uint8_t) * schema->high[field_id];
+
 		// 计算剩余数据大小（定长字段没有offset表）
-		size_t remaining_data_size = field_type_offset_list[field_idx] - ((field_idx > 0) ? field_type_offset_list[field_idx - 1] : 0) - field_data_now_pos[field_idx];
+		size_t remaining_data_size = field_type_offset_list[field_id] - ((field_id > 0) ? field_type_offset_list[field_id - 1] : 0) - field_data_now_pos[field_id] - mask_size;
 		size_t read_size = std::min(options->READ_BUFFER_SIZE, remaining_data_size);
 
-		field_data_buffer_pos[field_idx] = 0;
-		field_data_buffer_len[field_idx] = read_size;
-		field_data_read_buffers[field_idx].clear();
-		field_data_read_buffers[field_idx].resize(read_size);
+		field_data_buffer_pos[field_id] = 0;
+		field_data_buffer_len[field_id] = read_size;
+		field_data_read_buffers[field_id].clear();
+		field_data_read_buffers[field_id].resize(read_size);
 
 		// 计算读取位置
-		size_t read_pos = field_start_offset + field_data_now_pos[field_idx];
-		if (!reader->fread(field_data_read_buffers[field_idx].data(), read_size, read_pos))
+		size_t read_pos = field_start_offset + field_data_now_pos[field_id];
+		if (!reader->fread(field_data_read_buffers[field_id].data(), read_size, read_pos))
 		{
 			std::cout << "read fail fixed length field data buffer" << std::endl;
 			exit(-1);
@@ -483,54 +535,56 @@ namespace BACH
 	}
 
 
-	void DocumentSSTableParser::ReadVariableLengthFieldDataBuffer(field_type_t field_idx)
+	void DocumentSSTableParser::ReadVariableLengthFieldDataBuffer(field_type_t field_id)
 	{
+		// 计算总掩码大小(null掩码和对每层掩码的大小总和)
+		size_t mask_size = field_type_include_null_count[field_id] * sizeof(uint8_t) * schema->high[field_id];
 
-		size_t read_size = std::min(options->READ_BUFFER_SIZE, field_type_offset_list[field_idx] - ((field_idx > 0) ? field_type_offset_list[field_idx - 1] : 0) - field_type_count[field_idx] * sizeof(uint32_t) - field_data_now_pos[field_idx]);
+		size_t read_size = std::min(options->READ_BUFFER_SIZE, field_type_offset_list[field_id] - ((field_id > 0) ? field_type_offset_list[field_id - 1] : 0) - field_type_count[field_id] * sizeof(sstable_offset_t) - field_data_now_pos[field_id] - mask_size);
 
-		field_data_buffer_pos[field_idx] = 0;
-		field_data_buffer_len[field_idx] = read_size;
-		field_data_read_buffers[field_idx].clear();
-		field_data_read_buffers[field_idx].resize(read_size);
+		field_data_buffer_pos[field_id] = 0;
+		field_data_buffer_len[field_id] = read_size;
+		field_data_read_buffers[field_id].clear();
+		field_data_read_buffers[field_id].resize(read_size);
 
 		// 计算读取位置
-		size_t read_pos = columnar_data_offset + ((field_idx > 0) ? field_type_offset_list[field_idx - 1] : 0) + field_type_count[field_idx] * sizeof(uint32_t) + field_data_now_pos[field_idx];
-		if (!reader->fread(field_data_read_buffers[field_idx].data(), read_size, read_pos))
+		size_t read_pos = columnar_data_offset + ((field_id > 0) ? field_type_offset_list[field_id - 1] : 0) + field_data_now_pos[field_id];
+		if (!reader->fread(field_data_read_buffers[field_id].data(), read_size, read_pos))
 		{
 			std::cout << "read fail field data buffer" << std::endl;
 			exit(-1);
 		}
 	}
 
-	void DocumentSSTableParser::ReadFieldOffsetBuffer(field_type_t field_idx)
+	void DocumentSSTableParser::ReadFieldOffsetBuffer(field_type_t field_id)
 	{
 		// 计算字段数据在文件中的起始位置
-		uint64_t field_start_offset = columnar_data_offset;
-		if (field_idx > 0) {
-			field_start_offset += field_type_offset_list[field_idx - 1];
+		uint64_t field_start_offset = columnar_data_offset + field_data_len[field_id];
+		if (field_id > 0) {
+			field_start_offset += field_type_offset_list[field_id - 1];
 		}
 
 		// 计算offset表的大小
-		size_t offset_table_size = field_type_count[field_idx] * sizeof(uint32_t);
+		size_t offset_table_size = field_type_count[field_id] * sizeof(sstable_offset_t);
 
 		// 计算需要读取的offset大小
-		size_t remaining_offset = offset_table_size - field_offset_now_pos[field_idx];
+		size_t remaining_offset = offset_table_size - field_offset_now_pos[field_id];
 		size_t read_size = std::min(options->READ_BUFFER_SIZE, remaining_offset);
 
-		field_offset_buffer_pos[field_idx] = 0;
-		field_offset_buffer_len[field_idx] = read_size;
-		field_offset_read_buffers[field_idx].clear();
-		field_offset_read_buffers[field_idx].resize(read_size);
+		field_offset_buffer_pos[field_id] = 0;
+		field_offset_buffer_len[field_id] = read_size;
+		field_offset_read_buffers[field_id].clear();
+		field_offset_read_buffers[field_id].resize(read_size);
 
 		// 计算读取位置
-		size_t read_pos = field_start_offset + field_offset_now_pos[field_idx];
-		if (!reader->fread(field_offset_read_buffers[field_idx].data(), read_size, read_pos))
+		size_t read_pos = field_start_offset + field_offset_now_pos[field_id];
+		if (!reader->fread(field_offset_read_buffers[field_id].data(), read_size, read_pos))
 		{
 			std::cout << "read fail field offset buffer" << std::endl;
 			exit(-1);
 		}
 
-		field_offset_now_pos[field_idx] += read_size;
+		field_offset_now_pos[field_id] += read_size;
 	}
 	
 	// 二分查找doc_id在doc_msg_list中的位置，找到doc_id的对应的树结构的offset
@@ -569,11 +623,5 @@ namespace BACH
 			}
 		}
 		return {std::numeric_limits<doc_offset_t>::max(), std::numeric_limits<doc_offset_t>::max()};
-	}
-
-	// 通过field_type_index和field_value_pos_in_columnar_data_t获取字段值
-	std::string DocumentSSTableParser::getFieldValue(field_type_t field_type_index, size_t field_value_pos_in_columnar_data_t)
-	{
-		return getNowFieldValue<std::string>(field_type_index, field_value_pos_in_columnar_data_t);
 	}
 }

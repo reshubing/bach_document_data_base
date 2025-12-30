@@ -101,13 +101,24 @@ namespace BACH
 				break;
 			}
 
-			flush_shard(shard_info.second);
+			create_flush_shard(shard_info.second, shard_info.second->collection_id);
+			
 		}
 	}
 
+	void create_flush_shard(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id) {
+		Compaction compaction;
+		compaction.Persistence = shard;
+		compaction.label_id = collection_id;
+		compaction.target_level = 0;
+		compaction.doc_id_b = shard->doc_id2pool_index->begin()->first;
+		compaction.doc_id_e = shard->doc_id2pool_index->rbegin()->first;
+		compaction.doc_count = shard->doc_id2pool_index->size();
+		db->Files->AddCompaction(compaction);
+	}
 
 	/*	
-	实现flush落盘生成sstable的逻辑
+	实现flush落盘生成sstable的逻辑 (现在sstable结构变了，这个还没更新)
 	sstable分为五个主要行
 	（1）树状结构存储行：按 JSON 串主键有序存储其树状结构表示，将每个 JSON 串抽象为层级树模型，其中叶子节点对应具体字段，形成文档数据的逻辑组织框架。
 	（2）字段元数据行：记录与 Compressed Sparse Row（CSR）格式对应的叶子节点字段信息，包括字段数据类型及存储位置 —— 其中存储位置信息直接指向第三行中对应字段的物理偏移，建立逻辑树结构与物理存储的映射关系。

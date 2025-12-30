@@ -36,7 +36,8 @@ namespace BACH
 		// 内存管理
 		void check_memory_pressure();
 		void flush_largest_shards(size_t target_memory_ratio = 30);
-		void flush_shard(std::shared_ptr<DocumentShard> shard);
+		void create_flush_shard(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id);
+		void flush_shard(std::shared_ptr<DocumentShard> shard, idx_t file_id);
 
 	private:
 		DocumentCollectionManager collection_manager;

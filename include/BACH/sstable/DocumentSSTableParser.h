@@ -36,26 +36,26 @@ namespace BACH
 
 		/**
 		 * 获取当前文档指定字段的值
-		 * @param field_idx 字段索引
+		 * @param field_id 字段索引
 		 * @return 字段值
 		 */
 		template<typename T>
-		T getNowFieldValue(size_t field_idx);
+		std::pair<bool, T> getNowFieldValue(field_type_t field_id, time_t time);
 
 		/**
 		 * 获取下一个文档指定字段的掩码,在列存遍历字段的时候使用
-		 * @param field_idx 字段索引
+		 * @param field_id 字段索引
 		 * @return 字段掩码
 		 */
-		bool getNextMask(size_t field_idx);
+		bool getNextMask(size_t field_id);
 
 		/**
 		 * 获取下一个文档指定字段的值,在列存遍历字段的时候使用
-		 * @param field_idx 字段索引
+		 * @param field_id 字段索引
 		 * @return 字段值
 		 */
-		 template<typename T>
-		 T getNextFieldValue(size_t field_idx);		
+		template<typename T>
+		std::pair<bool, T> getNextFieldValue(field_type_t field_id, time_t time);	
 
 		/**
 		 * 获取当前文档的ID
@@ -107,19 +107,30 @@ namespace BACH
 		 */
 		std::pair<doc_offset_t, doc_offset_t> getDocOffset(doc_id_t doc_id);
 
+
+		void getNextNullMask(field_type_t field_id);
+
+		/**
+		 * 获取下一个指定字段的值是否为null
+		 * @param field_id 字段索引
+		 * @return 是否为null
+		 */
+		bool getNextValueIsNull(field_type_t field_id);
+
 	private:
 		// 缓冲读取函数
 		void ReadDocMsgListBuffer();
 		void ReadCSRBuffer();
 		void ReadMetadataBuffer();
-		void ReadFixedLengthFieldDataBuffer(size_t field_idx);
-		void ReadVariableLengthFieldDataBuffer(size_t field_idx);
-		void ReadFieldOffsetBuffer(size_t field_idx);
+		void ReadFixedLengthFieldDataBuffer(size_t field_id);
+		void ReadVariableLengthFieldDataBuffer(size_t field_id);
+		void ReadFieldOffsetBuffer(size_t field_id);
+		void ReadFieldNullMaskBuffer(size_t field_id);
 
 		// 字段值获取辅助函数
-		std::string getNowVariableLengthFieldValue(size_t field_idx);
+		std::string getNowVariableLengthFieldValue(size_t field_id, time_t time);
 		template<typename T>
-		T getFixedLengthFieldValue(size_t field_idx);
+		T getFixedLengthFieldValue(size_t field_id, time_t time);
 
 	private:
 		std::shared_ptr<FileReader> reader;
@@ -177,6 +188,12 @@ namespace BACH
 
 		// 字段类型偏移量列表
 		std::vector<sstable_offset_t> field_type_offset_list; // 每个字段类型的偏移量
+		std::vector<uint64_t> field_data_len; // 每个字段类型的字段数据部分的长度，主要是为变长数据存的，定长数据就是sizeof(type)*field_type_count[i]，而变长数据就是变长数据的数据部分长度(不包括offset)
 		std::vector<uint16_t> field_type_count; // 每个字段类型的计数
+		std::vector<uint16_t> field_type_include_null_count; // 文档字段类型的字段数据包含null的计数
+
+		// null掩码部分
+		std::vector<uint8_t> field_null_mask_now_value;
+		std::vector<uint8_t> field_null_mask_cnt; // 为上层field_null_mask_now_value计数
 	};
 }

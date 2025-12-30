@@ -5,12 +5,12 @@
 
 namespace BACH
 {
-// DocumentShard实现
-DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
-		: collection_id(coll_id), shard_id(s_id), memory_usage(0), immutable(false)
-{
-	doc_id2pool_index = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>::createInstance();
-}
+	// DocumentShard实现
+	DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
+			: collection_id(coll_id), shard_id(s_id), memory_usage(0), immutable(false)
+	{
+		doc_id2pool_index = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>::createInstance();
+	}
 
 	size_t DocumentShard::get_memory_usage() const {
 		size_t total = 0;
@@ -95,6 +95,9 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 		auto shard = get_or_create_shard(doc_id);
 
 		std::unique_lock<std::shared_mutex> lock(shard->mutex);
+		if (now_time > shard->max_time) {
+			shard->max_time = now_time;
+		}
 
 		// 预计算pool_index
 		idx_t predicted_pool_index = shard->doc_pool.size();
@@ -142,7 +145,7 @@ DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
 		return doc_id;
 	}
 
-	// todo() 这里分成两个函数最好，get_document_json和get_document_tree_structure，一个是以json串的形式给出，一个是把json串和树结构都给出来
+	// 这里分成两个函数，get_document_json和get_document_tree_structure，一个是以json串的形式给出，一个是把json串和树结构都给出来
 	std::shared_ptr<document_t> DocumentCollection::get_document_json(doc_id_t doc_id, time_t now_time) {
 		// 1. 从内存中查询
 		auto shard = get_or_create_shard(doc_id);

@@ -14,8 +14,7 @@ namespace BACH
 		doc_id_end(0),
 		doc_msg_list_offset(0),
 		columnar_data_offset(0),
-		columnar_data_offset_list_offset(0),
-		doc_id_list_offset(0)
+		columnar_data_offset_list_offset(0)
 	{
 	}
 
@@ -23,6 +22,8 @@ namespace BACH
 	{
 		document_schema = schema;
 		field_type_count.resize(schema->fields.size(), 0);
+		field_type_count_include_null.resize(schema->fields.size(), 0);
+		field_type_include_null_bitmap.resize(schema->fields.size(), 0);
 		document_field_data.resize(schema->fields.size());
 		mask_list.resize(schema->fields.size());
 
@@ -48,7 +49,7 @@ namespace BACH
 
 		// 遍历json_tree，提取叶子节点数据
 		if (!entry.json_tree.empty()) {
-			traverseNode(entry, 0, 0);
+			traverseNode(entry, 0, 1); // 初始是0号节点，也就是根，根的高度是1
 		}
 		else {
 			csr_list.push_back(0);
@@ -80,42 +81,60 @@ namespace BACH
 			// 叶子节点：提取数据到对应字段
 			size_t field_type = current_schema_->fields[field_id].type;
 
-			// 从content中提取字段值
-			std::string field_value = entry.content.substr(tree_entry.begin, tree_entry.end - tree_entry.begin);
+			if (tree_entry.begin > tree_entry.end) {
+				field_type_count_include_null[field_id]++;
+			}
+			else {
+				// 从content中提取字段值
+				std::string field_value = entry.content.substr(tree_entry.begin, tree_entry.end - tree_entry.begin);
 
-			// 根据字段id存入对应的field_value_list位置
-			auto& field_pair = document_field_data_[field_id];
+				// 根据字段id存入对应的field_value_list位置
+				auto& field_pair = document_field_data[field_id];
 
-			switch (field_type) {
-				case FieldType::STRING:
-				case FieldType::ARRAY:
-				case FieldType::BINARY:
-					storeVariableLengthData(field_value, field_pair);
-					break;
-				case FieldType::INT64:
-					storeFixedLengthData(field_value, FieldType::INT64, field_pair);
-					break;
-				case FieldType::INT32:
-					storeFixedLengthData(field_value, FieldType::INT32, field_pair);
-					break;
-				case FieldType::DOUBLE:
-					storeFixedLengthData(field_value, FieldType::DOUBLE, field_pair);
-					break;
-				case FieldType::BOOL:
-					storeFixedLengthData(field_value, FieldType::BOOL, field_pair);
-					break;
-				case FieldType::TIMESTAMP:
-					storeFixedLengthData(field_value, FieldType::TIMESTAMP, field_pair);
-					break;
+				switch (field_type) {
+					case FieldType::STRING:
+					case FieldType::ARRAY:
+					case FieldType::BINARY:
+						storeVariableLengthData(field_id, field_value, field_pair);
+						break;
+					case FieldType::INT64:
+						storeFixedLengthData(field_id, field_value, FieldType::INT64, field_pair);
+						break;
+					case FieldType::INT32:
+						storeFixedLengthData(field_id, field_value, FieldType::INT32, field_pair);
+						break;
+					case FieldType::DOUBLE:
+						storeFixedLengthData(field_id, field_value, FieldType::DOUBLE, field_pair);
+						break;
+					case FieldType::BOOL:
+						storeFixedLengthData(field_id, field_value, FieldType::BOOL, field_pair);
+						break;
+					case FieldType::TIMESTAMP:
+						storeFixedLengthData(field_id, field_value, FieldType::TIMESTAMP, field_pair);
+						break;
+					case FieldType::UINT8:
+						storeFixedLengthData(field_id, field_value, FieldType::UINT8, field_pair);
+						break;
+				}
+
+				field_type_count_include_null[field_id]++;
+				singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, field_type_count[field_id]++));
 			}
 
-			singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, field_type_count[field_id]++));
-
-			// 计算LCA	
-			if (!document_schema->is_filter_field[field_id]) { // 如果不是过滤字段，就不需要加掩码
-				continue;
+			// 计算null掩码
+			bool not_null_flag = (tree_entry.begin <= tree_entry.end);
+			int null_mask_len = field_type_count_include_null[field_id] % 8;
+			auto &bitmap = field_type_include_null_bitmap[field_id];
+			if (null_mask_len == 0) {
+				bitmap.push_back(not_null_flag ? 128 : 0); // 128是 1 << 7
 			}
-			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) {
+			else if (not_null_flag){
+				bitmap.back() |= (1 << (7 - null_mask_len));
+			}
+
+			// 计算LCA
+			// 如果field_id对应的字段有k个属性值，则mask_list.size() == k
+			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) { // 如果之前没有这个字段类型，说明上个此字段类型在前面的其他json串中
 				mask_list[field_id].push_back(0);
 			} else {
 				uint16_t l = prev_same_field_type_pos_in_json_pool[field_id];
@@ -127,14 +146,15 @@ namespace BACH
 				if (l == r) {
 					mask_list[field_id].push_back(tree_high);
 				} else if (dp.find(l << 16 + r) == dp.end()) {
+					auto x = l << 16 + r;
 					while(fa_point_list[l] != fa_point_list[r]){
 						l =	fa_point_list[l];
 						r = fa_point_list[r];
 						tree_high--;
 					}
-					dp[l << 16 + r] = tree_high - 1;
-					mask_list[field_id].push_back(tree_high - 1);
-				} else {
+					dp[x] = tree_high;
+					mask_list[field_id].push_back(tree_high);
+				} else {	
 					mask_list[field_id].push_back(dp[l << 16 + r]);
 				}
 			}
@@ -142,27 +162,27 @@ namespace BACH
 
 		} else {
 			// 非叶子节点：递归遍历子节点
-			singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, 0)); // 0说明这个字段是group类字段，无数据
+			singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, field_type_count[field_id]++));
 
-			if (!document_schema->is_filter_field[field_id]) { // 如果不是过滤字段，就不需要加掩码
-				continue;
-			}
 			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) {
 				mask_list[field_id].push_back(0);
 			} else {
 				uint16_t l = prev_same_field_type_pos_in_json_pool[field_id];
 				uint16_t r = node_idx;
 				uint8_t tree_high = high;
+				l = fa_point_list[l];
+				r = fa_point_list[r];
+				tree_high --;
 				if (dp.find(l << 16 + r) == dp.end()) {
 					while(fa_point_list[l] != fa_point_list[r]){
 						l =	fa_point_list[l];
 						r = fa_point_list[r];
 						tree_high--;
 					}
-					dp[prev_same_field_type_pos_in_json_pool[field_id] << 16 + node_idx] = tree_high - 1;
-					mask_list[field_id].push_back(tree_high - 1);
+					dp[prev_same_field_type_pos_in_json_pool[field_id] << 16 + node_idx] = tree_high;
+					mask_list[field_id].push_back(tree_high);
 				} else {
-					mask_list[field_id].push_back(dp[prev_same_field_type_pos_in_json_pool[field_id] << 16 + node_idx]);
+					mask_list[field_id].push_back(dp[l << 16 + r]);
 				}
 			}
 			prev_same_field_type_pos_in_json_pool[field_id] = node_idx;
@@ -176,6 +196,7 @@ namespace BACH
 
 	// 存储变长数据（offset + data）
 	uint16_t DocumentSSTableBuilder::storeVariableLengthData(
+		field_type_t field_id,
 		const std::string& value,
 		std::pair<std::string, std::string>& field_pair)
 	{
@@ -183,8 +204,10 @@ namespace BACH
 		// field_pair.second: 实际数据
 
 		util::PutFixed(field_pair.second, value);  // 追加数据
-
-		uint32_t current_offset = static_cast<uint32_t>(field_pair.second.size());
+		if (document_schema->is_update_field[field_id]) {
+			util::PutFixed(field_pair.second, (time_t)0);
+		}
+		sstable_offset_t current_offset = static_cast<sstable_offset_t>(field_pair.second.size());
 		util::PutFixed(field_pair.first, current_offset);  // 记录offset
 
 
@@ -192,6 +215,7 @@ namespace BACH
 
 	// 存储定长数据
 	uint16_t DocumentSSTableBuilder::storeFixedLengthData(
+		field_type_t field_id,
 		const std::string& value,
 		FieldType type,
 		std::string& data_buffer)
@@ -222,6 +246,14 @@ namespace BACH
 				util::PutFixed(data_buffer, timestamp_val);
 				break;
 			}
+			case FieldType::UINT8: {
+				uint8_t uint8_val = std::stoul(value);
+				util::PutFixed(data_buffer, uint8_val);
+				break;
+			}
+		}
+		if (document_schema->is_update_field[field_id]) {
+			util::PutFixed(data_buffer, (time_t)0);
 		}
 	}
 
@@ -236,7 +268,7 @@ namespace BACH
 		part1: tree_structure, （tree_csr,field_type,field_value_pos_in_columnar_data）三元组形式的list  对doc的json树结构进行行存
 		part2: field_k_columnar_data, field_k_mask     对json的每个字段的数据和掩码进行列存
 		part3: (doc_id, doc_offset)  list，存储当前sstable每个doc的id和其在part1中的位置 
-		part4: (field_count, field_offset)  list，存储当前sstable每个字段的个数和其在part2中的位置
+		part4: (field_count, field_count_include_null, field_offset)  list，存储当前sstable每个字段的个数和其在part2中的位置
 		part5: part1, part2, part3, part4的offset + doc_count
 	*/
 
@@ -280,31 +312,39 @@ namespace BACH
 		return tree_structure_string;
 	}
 
-	// 构建列式数据存储行
+	// 构建列式数据存储行，落盘数据和掩码 (offset(变长有，定长这部分没有), data + 删除标记(每个数据都有一个time_t类型的删除标记), null_mask, 对各层的mask)
 	std::string DocumentSSTableBuilder::buildColumnarDataRow()
 	{
 		std::string columnar_row;
 
-		// 先写入每个列存字段的数据个数，再写入每个字段的数据，pair的两个字符串挨着落盘(变长,first为offset,second为data;定长,first为空，second为data)
+		// 先写入数据的偏移信息（如果是定长则不需要），再写入每个字段的数据，pair的两个字符串挨着落盘(变长,first为offset,second为data;定长,first为空，second为data)
 		// 再写入这个字段对应的mask
-		for (size_t i = 0; i < document_field_data_.size(); i++) {
-			// 直接写入第一个字符串（offset信息）
-			util::PutFixed(columnar_row, document_field_data_[i].first);
+		for (size_t i = 0; i < document_field_data.size(); i++) {
+			
 
-			// 直接写入第二个字符串（实际数据）
-			util::PutFixed(columnar_row, document_field_data_[i].second);
+			// 写入实际数据，对于变长字段，实际数据就是data部分，不包含offset
+			util::PutFixed(columnar_row, document_field_data[i].second);
+			field_data_len[i] = document_field_data[i].second.size();
 
-			// 如果这个字段不是过滤字段，就不需要写入掩码
-			if (!document_schema->is_filter_field[i]) {
-				continue;
+			// 写入offset信息，只有变长数据存在offset，定长数据offset是空的
+			util::PutFixed(columnar_row, document_field_data[i].first);
+
+
+			// 写入这个字段对应的null掩码
+			for (size_t j = 0; j < field_type_include_null_bitmap[i].size(); j++) {
+				util::PutFixed(columnar_row, field_type_include_null_bitmap[i][j]);
 			}
 
 			// 写入这个字段对应的mask
 			uint8_t x = 0; // 用于将mask转成bitmap,每个char存8个mask，所以x每到8则写入一个char,同时x清空
 			int count = 0;
-			for (uint8_t k = 0; k < schema->high[i]; k++) {
-				for (size_t j = 0; j < mask_list[i].size(); j++) {
-					x |= (mask_list[i][j] == k);
+
+			// mask_list从1开始读，然后末尾再放个0，也就是把原来的mask_list[0]给移到末尾去了
+			mask_list[i].push_back(0);
+
+			for (uint8_t k = 1; k < schema->high[i]; k++) {
+				for (size_t j = 1; j < mask_list[i].size(); j++) {
+					x |= (mask_list[i][j] < k);
 					count++;
 					if (count == 8) {
 						util::PutFixed(columnar_row, x);
@@ -347,10 +387,14 @@ namespace BACH
 	std::string DocumentSSTableBuilder::buildColumnarDataOffsetListRow()
 	{
 		std::string columnar_data_offset_list_row;
-		// 写入每个列存字段的数据个数,例如整个文件经过列存后，字段k的数据个数为field_type_count[k]
-		// 写入每个列存字段的offset,例如字段k的文件存放位置则为[columnar_data_offset_ + field_type_offset_list[k-1],columnar_data_offset_ + field_type_offset_list[k])	
+		// 写入每个列存字段的数据个数,例如整个文件经过列存后，字段k的数据个数为field_type_count[k] (不包含null)
+		// 写入每个列存字段的数据部分的长度，主要是为了变长数据存的，定长数据就是【sizeof(time_t)(如果有删除标记的话) + sizeof(type)】*field_type_count[i]，而变长数据就是变长数据的数据部分长度（如果有删除标记也包括删除标记）
+		// 写入每个列存字段包含null的数据个数，掩码和null掩码的长度都是这个
+		// 写入每个列存字段的offset,例如字段k的文件存放位置则为[columnar_data_offset_ + field_type_offset_list[k-1],columnar_data_offset_ + field_type_offset_list[k])
 		for (size_t i = 0; i < field_type_offset_list.size(); i++) {
 			util::PutFixed(columnar_data_offset_list_row, field_type_count[i]);
+			util::PutFixed(columnar_data_offset_list_row, field_data_len[i]);
+			util::PutFixed(columnar_data_offset_list_row, field_type_include_null_count[i]);
 			util::PutFixed(columnar_data_offset_list_row, field_type_offset_list[i]);
 		}
 		return columnar_data_offset_list_row;
@@ -384,5 +428,86 @@ namespace BACH
 			bitmap->set(doc_id_list[i]);
 		}
 		return bitmap;
+	}
+
+
+	// 落盘compaction后的sstable信息 ---- 传入一个json串的tree_structure和metadata，落盘到sstable中
+	void DocumentSSTableBuilder::writeSingelJsonTreeStructure(std::vector<tree_structure_t>& doc_tree_structure, std::vector<std::pair<field_type_t, field_value_pos_in_columnar_data_t>>& doc_metadata)
+	{
+		std::string buffer;
+		for (size_t i = 0; i < doc_tree_structure.size(); i++) {
+			util::PutFixed(buffer, doc_tree_structure[i]);
+			util::PutFixed(buffer, doc_metadata[i].first);
+			util::PutFixed(buffer, doc_metadata[i].second);
+		}
+		writer->append(buffer.data(), buffer.size());
+	}
+
+	// 这个不管定长还是非定长，都是直接落盘的，因为只落盘的数据部分
+	void DocumentSSTableBuilder::writeSingelFieldValue(field_type_t field_id, const std::string& value)
+	{
+		std::string buffer;
+		util::PutFixed(buffer, value);
+		if(document_schema->is_update_field[field_id]) {
+			util::PutFixed(buffer, (time_t)0);
+		}
+		writer->append(buffer.data(), buffer.size());
+	}
+
+	// 落盘变长数据的offset列表
+	void DocumentSSTableBuilder::writeVariableLengthDataOffsetList(field_type_t field_id, const std::vector<sstable_offset_t>& offset_list)
+	{
+		std::string buffer;
+		for (size_t i = 0; i < offset_list.size(); i++) {
+			util::PutFixed(buffer, offset_list[i]);
+		}
+		writer->append(buffer.data(), buffer.size());
+	}
+
+	// 落盘null掩码
+	void DocumentSSTableBuilder::writeNullMaskList(field_type_t field_id, const std::vector<bool>& null_mask)
+	{
+		std::string buffer;
+		size_t size = null_mask.size();
+		uint8_t x = 0;
+		for (size_t i = 0; i < size; i += 8) {
+			uint8_t x = 0;
+			size_t bits = std::min(8ULL, size - i);
+
+			for (size_t b = 0; b < bits; b++) {
+				if (null_mask[i + b]) {
+					x |= (128 >> b);  // 128 = 1 << 7
+				}
+			}
+			
+			util::PutFixed(buffer, x);
+		}
+		writer->append(buffer.data(), buffer.size());
+	}
+
+	// 落盘mask掩码
+	void DocumentSSTableBuilder::writeMaskList(field_type_t field_id, const std::vector<uint8_t>& mask_list)
+	{
+		std::string buffer;
+
+		//  mask_list从1开始读，然后末尾再放个0，也就是把原来的mask_list[0]给移到末尾去了
+		mask_list.push_back(0);
+
+		const uint8_t max_depth = document_schema->high[field_id];
+		for (uint8_t k = 1; k < max_depth; k++) {
+			for (size_t base = 1; base < mask_list.size(); base += 8) {
+				uint8_t x = 0;
+				size_t end = std::min(base + 8, mask_list.size());
+            
+				for (size_t j = base; j < end; j++) {
+					if (mask_list[j] < k) {
+						x |= (128 >> (j - base));  // 从高位到低位
+					}
+				}
+				
+				util::PutFixed(buffer, x);
+			}
+		}
+		writer->append(buffer.data(), buffer.size());
 	}
 }

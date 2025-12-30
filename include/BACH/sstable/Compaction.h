@@ -15,6 +15,7 @@ namespace BACH
 		doc_id_t doc_id_e;
 		doc_id_t doc_count;
 		idx_t file_id;
+		time_t time;
 		std::shared_ptr < DocumentShard > Persistence; // 不为null时候代表是内存表转sstable，执行flush_shard；为null时候代表是文件归并，执行MergeSSTable
 	};
 }

@@ -58,8 +58,8 @@ namespace BACH
 		void traverseNode(const DocumentEntry& entry, size_t node_idx, uint8_t high);
 
 		// 数据存储
-		uint16_t storeVariableLengthData(const std::string& value, std::pair<std::string, std::string>& field_pair);
-		uint16_t storeFixedLengthData(const std::string& value, FieldType type, std::string& data_buffer);
+		uint16_t storeVariableLengthData(field_type_t field_id, const std::string& value, std::pair<std::string, std::string>& field_pair);
+		uint16_t storeFixedLengthData(field_type_t field_id, const std::string& value, FieldType type, std::string& data_buffer);
 
 		// 行构建和写入
 		void buildAndWriteRows();
@@ -70,8 +70,18 @@ namespace BACH
 		void writeRow(const std::string& row_data);
 		void writeOffsetsAtEnd();
 
+		// 落盘compaction后生成新的合并后sstable
+		void writeSingelJsonTreeStructure(std::vector<tree_structure_t>& doc_tree_structure, std::vector<std::pair<field_type_t, field_value_pos_in_columnar_data_t>>& doc_metadata);
+		void writeSingelFieldValue(field_type_t field_id, const std::string& value);
+		void writeVariableLengthDataOffsetList(field_type_t field_id, const std::vector<sstable_offset_t>& offset_list);
+		void writeNullMaskList(field_type_t field_id, const std::vector<bool>& null_mask);
+		void writeMaskList(field_type_t field_id, const std::vector<uint8_t>& mask_list);
+
 		// CSR数据管理
 		void serializeCurrentCSRData();
+
+		// 获取doc_id的bitmap
+		sul::dynamic_bitset<>* GetSSTableDocBitmap();
 
 
 	private:
@@ -82,7 +92,7 @@ namespace BACH
 		// 文档范围
 		doc_id_t doc_id_begin;
 		doc_id_t doc_id_end;
-		uint32_t doc_count;
+		size_t doc_count;
 
 		// 各行在文件中的offset
 		// uint64_t tree_structure_offset; // csr行的索引,永远是0
@@ -92,13 +102,16 @@ namespace BACH
 
 		// 文档数据
 		std::vector<uint16_t> field_type_count; // 文档字段类型的字段数据计数
+		std::vector<uint64_t> field_data_len; // 文档字段类型的字段数据长度，主要是为变长数据存的，定长数据就是sizeof(type)*field_type_count[i]，而变长数据就是变长数据的数据部分长度
+		std::vector<uint16_t> field_type_include_null_count; // 文档字段类型的字段数据包含null的计数
+		std::vector<std::vector<uint8_t>> field_type_include_null_bitmap; // field_id对应的null掩码的bitmap
 		std::vector<std::pair<std::string, std::string>> document_field_data; // 文档的字段数据
 		std::vector<std::pair<field_type_t, uint16_t>> singel_json_field_type_and_pos_in_columnar_data; // first为字段类型,second为字段在列式数据中的位置,与memorymanager中的doc_pool对齐的
 
 		// CSR数据
 		std::vector<tree_structure_t> csr_list;
 
-		// 用于生成mask掩码,mask_list[i][j]表示document_field_data[i]中的第j个元素与第j-1个元素的LCA的深度,后续通过深度转为掩码,最后再通过掩码转为csr_list中的位置 
+		// 用于生成mask掩码,mask_list[i][j]表示document_field_data[i]中的第j个元素与第j-1个元素的LCA的深度,后续通过深度转为掩码
 		std::vector<std::vector<uint8_t>> mask_list;
 
 

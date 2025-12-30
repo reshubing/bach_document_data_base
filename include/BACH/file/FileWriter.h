@@ -25,6 +25,7 @@ namespace BACH
 
 		void sync();
 		size_t file_size() const { return cnt; };
+		size_t getCurrentOffset() const { return cnt + buffer_offset; };
 		void close();
 	private:
 		bool buf_persist(const char* data, int32_t len);

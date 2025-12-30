@@ -223,8 +223,7 @@ namespace BACH
 				if (x.Persistence != NULL)
 				{
 					//persistence
-					edit = Memtable->MemTablePersistence(x.label_id, x.file_id,
-						x.Persistence);
+					edit = Memtable->flush_shard(x.Persistence, x.file_id);
 					time = x.Persistence->max_time;
 				}
 				else
@@ -271,6 +270,9 @@ namespace BACH
 						}
 						break;
 					}
+					// 这里把提前把compaction的time设置为version的time了，ProgressVersion里面创建新的Version的
+					x.time = current_version->epoch;
+					time = x.time;
 					edit = Files->MergeSSTable(x);
 				}
 				ProgressVersion(edit, time, x.Persistence, type == 1);
