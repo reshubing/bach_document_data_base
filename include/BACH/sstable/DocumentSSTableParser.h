@@ -193,7 +193,11 @@ namespace BACH
 		std::vector<uint16_t> field_type_include_null_count; // 文档字段类型的字段数据包含null的计数
 
 		// null掩码部分
+		std::vector<std::string> field_null_mask_read_buffers;
+		std::vector<size_t> field_null_mask_buffer_pos;
+		std::vector<size_t> field_null_mask_buffer_len;
+		std::vector<size_t> field_null_mask_now_pos;
 		std::vector<uint8_t> field_null_mask_now_value;
-		std::vector<uint8_t> field_null_mask_cnt; // 为上层field_null_mask_now_value计数
+		std::vector<uint8_t> field_null_mask_cnt; // 为field_null_mask_now_value计数，因为field_null_mask_now_value是uint8_t类型的，一个uint8_t实际上是8个null掩码，所以需要计数，范围是0～7
 	};
 }

@@ -6,6 +6,9 @@
 #include <string>
 #include "Options.h"
 #include "types.h"
+#include <immintrin.h>
+#include <stdint.h>
+#include <stdlib.h>
 namespace BACH
 {
 	namespace util
@@ -78,6 +81,187 @@ namespace BACH
 			h ^= h >> 15;
 
 			return h;
+		}
+
+		// 动态长度Bitmap的PEXT操作
+		// src：源Bitmap，src_blocks：源块数
+		// mask：掩码Bitmap，mask_blocks：掩码块数
+		// dst：输出结果Bitmap（需提前分配足够内存）
+		// 返回值：dst的有效块数
+		inline uint32_t bitmap_pext(std::vector<uint64_t>& src,
+            std::vector<uint64_t>& mask, 
+        	std::vector<uint64_t>& dst) {
+
+			uint64_t dst_buf = 0;
+			uint64_t global_offset = 0;
+			uint32_t src_blocks = src.size();
+			uint32_t mask_blocks = mask.size();
+			uint32_t max_blocks = (src_blocks > mask_blocks) ? src_blocks : mask_blocks;
+
+			for (uint32_t i = 0; i < max_blocks; i++) {
+				// 获取当前块的src和mask数据（超出长度则为0）
+				uint64_t src_block = (i < src_blocks) ? src[i] : 0;
+				uint64_t mask_block = (i < mask_blocks) ? mask[i] : 0;
+				if (mask_block == 0) continue; // 掩码块为0，无提取位
+
+				// 块内原生PEXT
+				uint64_t tmp_ext = _pext_u64(src_block, mask_block);
+				// 统计掩码块置1位数量
+				uint32_t bit_count = _mm_popcnt_u64(mask_block);
+				// 计算本地偏移
+				uint32_t local_offset = global_offset % 64;
+
+				// 拼接结果到dst
+				if (local_offset + bit_count <= 64) {
+					// 不跨dst块
+					dst_buf |= tmp_ext << local_offset;
+				} else {
+					// 跨dst块，先存当前块，再处理高位
+					uint32_t low_bits = 64 - local_offset;
+					dst_buf |= tmp_ext << local_offset;
+					dst.push_back(dst_buf);
+					dst_buf = tmp_ext >> low_bits;
+				}
+
+				// 更新全局参数
+				global_offset += bit_count;
+
+				// 处理特殊情况，如果此时正好满64位，就把dst_buf放进dst中
+				if (global_offset % 64 == 0) {
+					dst.push_back(dst_buf);
+					dst_buf = 0;
+				}
+			}
+
+			// 处理最后剩余的dst_buf
+			if (global_offset % 64 != 0) {
+				dst.push_back(dst_buf);
+			}
+
+			return dst.size();
+		}
+
+		// 动态长度Bitmap的PEXT操作 
+		// src: 源位图（紧凑存储待沉积的位数据），uint64_t数组
+		// src_blocks: 源位图的块数
+		// mask: 掩码位图（指定沉积位置），uint64_t数组
+		// mask_blocks: 掩码位图的块数
+		// dst: 输出位图（沉积后的结果，与mask长度匹配），std::vector<uint64_t>引用
+		// 返回值：dst的有效块数（即mask_blocks，保持与PEXT接口一致性）
+		inline uint32_t bitmap_pdep(std::vector<uint64_t>& src,
+			std::vector<uint64_t>& mask, 
+			std::vector<uint64_t>& dst) {
+
+			uint32_t src_blocks = src.size();
+			uint32_t mask_blocks = mask.size();
+
+			uint64_t global_offset = 0; // 全局位偏移：记录已从src中沉积的总位数
+			// 遍历所有掩码块（PDEP仅需遍历mask_blocks，dst与mask块数一一对应）
+			for (uint32_t i = 0; i < mask_blocks; i++) {
+				uint64_t mask_block = mask[i];
+				if (mask_block == 0) {
+					continue; // 掩码块为0，无沉积位置，dst[i]保持0即可
+				}
+
+				// 统计当前掩码块的置1位数量（当前块需要沉积的位数）
+				uint32_t bit_count = _mm_popcnt_u64(mask_block);
+
+				// 计算从src中提取数据的块索引和块内偏移
+				uint32_t src_block_idx = static_cast<uint32_t>(global_offset / 64); // src的当前块索引
+				uint32_t local_offset = static_cast<uint32_t>(global_offset % 64);  // src当前块内的位偏移
+
+				// 从src中提取待沉积的位数据tmp_dep（处理跨src块的情况）
+				uint64_t tmp_dep = 0;
+				if (local_offset + bit_count <= 64) {
+					// 情况1：不跨src块，直接从当前src块提取对应位
+					if (src_block_idx < src_blocks) {
+						// 右移local_offset位，提取低bit_count位有效数据
+						tmp_dep = (src[src_block_idx] >> local_offset) & ((1ULL << bit_count) - 1);
+					}
+					// 若src_block_idx >= src_blocks，tmp_dep保持0（无可用位沉积）
+				} else {
+					// 情况2：跨src块，拼接当前src块和下一个src块的位数据
+					uint32_t low_bit_count = 64 - local_offset; // 当前src块可提取的位数
+					uint32_t high_bit_count = bit_count - low_bit_count; // 下一个src块需要提取的位数
+
+					// 提取当前src块的高位数据
+					if (src_block_idx < src_blocks) {
+						tmp_dep = src[src_block_idx] >> local_offset;
+					}
+
+					// 提取下一个src块的低位数据并拼接
+					if (src_block_idx + 1 < src_blocks) {
+						tmp_dep |= (src[src_block_idx + 1] & ((1ULL << high_bit_count) - 1)) << low_bit_count;
+					}
+				}
+
+				// 块内原生PDEP操作：将tmp_dep沉积到当前mask_block对应位置
+				dst[i] = _mm_pdep_u64(tmp_dep, mask_block);
+
+				// 更新全局偏移：累计已沉积的总位数
+				global_offset += bit_count;
+			}
+
+			// 返回dst的有效块数（与mask_blocks一致，保持与PEXT接口统一）
+			return dst.size();
+		}
+
+		// 对两个bitmap做或操作
+		inline uint32_t bitmap_or(std::vector<uint64_t>& src,
+								std::vector<uint64_t>& mask, 
+								std::vector<uint64_t>& dst) {
+			uint32_t src_blocks = src.size();
+			uint32_t mask_blocks = mask.size();
+			uint32_t max_blocks = (src_blocks > mask_blocks) ? src_blocks : mask_blocks;
+			
+			// 确保dst有足够空间
+			if (dst.size() < max_blocks) {
+				dst.resize(max_blocks, 0);
+			}
+			
+			// 处理重叠部分
+			uint32_t min_blocks = (src_blocks < mask_blocks) ? src_blocks : mask_blocks;
+			for (uint32_t i = 0; i < min_blocks; i++) {
+				dst[i] = src[i] | mask[i];
+			}
+			
+			// 处理多余部分
+			for (uint32_t i = min_blocks; i < max_blocks; i++) {
+				if (src_blocks > mask_blocks) {
+					dst[i] = src[i];
+				} else {
+					dst[i] = mask[i];
+				}
+			}
+			
+			return max_blocks;
+		}
+
+		// 对两个bitmap做且操作 
+		inline uint32_t bitmap_and(std::vector<uint64_t>& src,
+								std::vector<uint64_t>& mask, 
+								std::vector<uint64_t>& dst) {
+			uint32_t src_blocks = src.size();
+			uint32_t mask_blocks = mask.size();
+			uint32_t max_blocks = (src_blocks > mask_blocks) ? src_blocks : mask_blocks;
+			
+			// 确保dst有足够空间
+			if (dst.size() < max_blocks) {
+				dst.resize(max_blocks, 0);
+			}
+			
+			// 处理重叠部分
+			uint32_t min_blocks = (src_blocks < mask_blocks) ? src_blocks : mask_blocks;
+			for (uint32_t i = 0; i < min_blocks; i++) {
+				dst[i] = src[i] & mask[i];
+			}
+			
+			// 多余部分设为0
+			for (uint32_t i = min_blocks; i < max_blocks; i++) {
+				dst[i] = 0;
+			}
+			
+			return max_blocks;
 		}
 
 		inline std::string BuildSSTPath(std::string_view label,

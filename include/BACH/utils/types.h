@@ -47,6 +47,38 @@ namespace BACH
 	const doc_id_t MAXDOCID = UINT64_MAX;
 	const time_t MAXTIME = UINT64_MAX;
 
+	enum class ValueFilterType {
+		EQUAL,
+		NOT_EQUAL,
+		GREATER_THAN,
+		GREATER_THAN_OR_EQUAL,
+		LESS_THAN,
+		LESS_THAN_OR_EQUAL,
+	};
+	template<typename T>
+	struct ValueFilter {
+		ValueFilterType filter_type;
+		T filter_value;
+		bool is_filter(T value) {
+			switch (filter_type) {
+				case ValueFilterType::EQUAL:
+					return value == filter_value;
+				case ValueFilterType::NOT_EQUAL:
+					return value != filter_value;
+				case ValueFilterType::GREATER_THAN:
+					return value > filter_value;
+				case ValueFilterType::GREATER_THAN_OR_EQUAL:
+					return value >= filter_value;
+				case ValueFilterType::LESS_THAN:
+					return value < filter_value;
+				case ValueFilterType::LESS_THAN_OR_EQUAL:
+					return value <= filter_value;
+				default:
+					return false; // 未知过滤类型，返回false
+			}
+		}
+	};	
+
 
 	// 文档数据库比较器类型
 	struct DocumentIdComparator {
