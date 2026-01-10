@@ -22,7 +22,7 @@ namespace BACH
 	{
 		document_schema = schema;
 		field_type_count.resize(schema->fields.size(), 0);
-		field_type_count_include_null.resize(schema->fields.size(), 0);
+		field_type_include_null_count.resize(schema->fields.size(), 0);
 		field_type_include_null_bitmap.resize(schema->fields.size(), 0);
 		document_field_data.resize(schema->fields.size());
 		mask_list.resize(schema->fields.size());
@@ -82,7 +82,7 @@ namespace BACH
 			size_t field_type = current_schema_->fields[field_id].type;
 
 			if (tree_entry.begin > tree_entry.end) {
-				field_type_count_include_null[field_id]++;
+				field_type_include_null_count[field_id]++;
 			}
 			else {
 				// 从content中提取字段值
@@ -117,13 +117,13 @@ namespace BACH
 						break;
 				}
 
-				field_type_count_include_null[field_id]++;
+				field_type_include_null_count[field_id]++;
 				singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, field_type_count[field_id]++));
 			}
 
 			// 计算null掩码
 			bool not_null_flag = (tree_entry.begin <= tree_entry.end);
-			int null_mask_len = field_type_count_include_null[field_id] % 8;
+			int null_mask_len = field_type_include_null_count[field_id] % 8;
 			auto &bitmap = field_type_include_null_bitmap[field_id];
 			if (null_mask_len == 0) {
 				bitmap.push_back(not_null_flag ? 128 : 0); // 128是 1 << 7

@@ -206,64 +206,6 @@ namespace BACH
 			return dst.size();
 		}
 
-		// 对两个bitmap做或操作
-		inline uint32_t bitmap_or(std::vector<uint64_t>& src,
-								std::vector<uint64_t>& mask, 
-								std::vector<uint64_t>& dst) {
-			uint32_t src_blocks = src.size();
-			uint32_t mask_blocks = mask.size();
-			uint32_t max_blocks = (src_blocks > mask_blocks) ? src_blocks : mask_blocks;
-			
-			// 确保dst有足够空间
-			if (dst.size() < max_blocks) {
-				dst.resize(max_blocks, 0);
-			}
-			
-			// 处理重叠部分
-			uint32_t min_blocks = (src_blocks < mask_blocks) ? src_blocks : mask_blocks;
-			for (uint32_t i = 0; i < min_blocks; i++) {
-				dst[i] = src[i] | mask[i];
-			}
-			
-			// 处理多余部分
-			for (uint32_t i = min_blocks; i < max_blocks; i++) {
-				if (src_blocks > mask_blocks) {
-					dst[i] = src[i];
-				} else {
-					dst[i] = mask[i];
-				}
-			}
-			
-			return max_blocks;
-		}
-
-		// 对两个bitmap做且操作 
-		inline uint32_t bitmap_and(std::vector<uint64_t>& src,
-								std::vector<uint64_t>& mask, 
-								std::vector<uint64_t>& dst) {
-			uint32_t src_blocks = src.size();
-			uint32_t mask_blocks = mask.size();
-			uint32_t max_blocks = (src_blocks > mask_blocks) ? src_blocks : mask_blocks;
-			
-			// 确保dst有足够空间
-			if (dst.size() < max_blocks) {
-				dst.resize(max_blocks, 0);
-			}
-			
-			// 处理重叠部分
-			uint32_t min_blocks = (src_blocks < mask_blocks) ? src_blocks : mask_blocks;
-			for (uint32_t i = 0; i < min_blocks; i++) {
-				dst[i] = src[i] & mask[i];
-			}
-			
-			// 多余部分设为0
-			for (uint32_t i = min_blocks; i < max_blocks; i++) {
-				dst[i] = 0;
-			}
-			
-			return max_blocks;
-		}
-
 		inline std::string BuildSSTPath(std::string_view label,
 			uint32_t level, doc_id_t doc_id_b, idx_t id)
 		{

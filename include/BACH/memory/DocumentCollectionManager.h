@@ -36,9 +36,15 @@ namespace BACH
 		std::vector<uint8_t> high;  // 记录树高，high[i] 是字段i的树深度
 		std::vector<bool> is_leaf;  // 是否为叶子节点，is_leaf[i] 是字段i是否为叶子节点
 		std::vector<bool> is_update_field;  // 是否为更新字段，is_update_field[i] 是字段i是否为更新字段
+		std::map<std::pair<size_t, size_t>, size_t> lca_map; // lca_map[std::make_pair(field_id_x, field_id_y)] = lca_high
 		
 		CollectionSchema() : fields(), primary_key_fields(), field_index(), pre(), is_nested_primary(), high() {}
-		CollectionSchema(std::vector<FieldDefinition> fields, std::vector<std::string> primary_key_fields, std::unordered_map<std::string, size_t> field_index, std::vector<size_t> pre, std::vector<bool> is_nested_primary, std::vector<size_t> high) : fields(fields), primary_key_fields(primary_key_fields), field_index(field_index), pre(pre), is_nested_primary(is_nested_primary), high(high) {}	
+		CollectionSchema(std::vector<FieldDefinition> fields, std::vector<std::string> primary_key_fields, std::unordered_map<std::string, size_t> field_index, std::vector<size_t> pre, std::vector<bool> is_nested_primary, std::vector<size_t> high) : fields(fields), primary_key_fields(primary_key_fields), field_index(field_index), pre(pre), is_nested_primary(is_nested_primary), high(high) {
+			
+		}
+		field_type_t getLCA(field_type_t field_id_x, field_type_t field_id_y) const {
+			return lca_map[std::make_pair(field_id_x, field_id_y)];
+		}
 	};
 
 	// 主键值类型（复合主键使用|分隔的字符串形式）

@@ -807,22 +807,8 @@ namespace BACH
 		}
 	}
 
-	// 现在把x到y的过滤抽象成一个x先到lca的过滤，然后lca进行同步，然后再进行y到lca的过滤，这个函数是x到lca的过滤
-	void DocumentSSTableParser::filter_columnar_data_by_bitmap_from_x_to_y(field_type_t field_id, std::vector<uint64_t>& bitmap_x,  ValueFilter<T>& value_filter, time_t time) {
-		// 初始的bitmap是x的bitmap，不包括null，此时bitmap长度为x属性列存的个数（不包含null）
-		//        |
-		//        | 经过x属性的null掩码的到包含null的bitmap
-		//        |
-		// bitmap_x_include_null，此时bitmap长度为x属性中null掩码的长度(也和掩码长度一致)
-		//        |
-		//        | 经过x属性的mask的到包含mask的bitmap
-		//        |
-		// bitmap_lca，此时bitmap长度是lca属性中mask的长度（包含null）
-
-		// 处始bitmap经过过滤的到bitmap_x
-		filter_columnar_data_by_bitmap(field_id, bitmap_x, value_filter, time);
-
-		// 直接读x属性的null掩码
+	// 获得field_id属性的所有null掩码，掩码存放在bitmap中，不需要对bitmap进行初始化，因为函数内会重新resize
+	void DocumentSSTableParser::get_all_null_mask_for_field_id(field_type_t field_id, std::vector<uint64_t>& bitmap) {
 		bool is_variable_length_data = (schema->fields[field_id].type == FieldType::STRING) 
 			|| (schema->fields[field_id].type == FieldType::ARRAY)
 			|| (schema->fields[field_id].type == FieldType::BINARY);
@@ -837,15 +823,146 @@ namespace BACH
 			std::cout << "read fail field mask buffer" << std::endl;
 			exit(-1);
 		}
-		std::vector<uint8_t> bitmap_x_include_null.resize(bitmap_x_include_null_len);
-		for (i = 0; i < bitmap_x_include_null_len; i++) {
-			bitmap_x_include_null[i] = util::GetDecodeFixed<uint8_t>(null_mask_string.data() + i * sizeof(uint8_t));
+		bitmap.resize((bitmap_x_include_null_len + 7) / 8, 0);
+		for (size_t i = 0; i < bitmap_x_include_null_len; i++) {
+			bitmap[i / 8] |= util::GetDecodeFixed<uint8_t>(null_mask_string.data() + i * sizeof(uint8_t)) << ((7 - (i % 8)) * 8);
 		}
+	}
+
+	// 获得field_id属性的对第k层的mask掩码(k从1开始，也就是最顶层doc层是1)，掩码存放在bitmap中，不需要对bitmap进行初始化，因为函数内会重新resize
+	void DocumentSSTableParser::get_kth_mask_for_field_id(field_type_t field_id, std::vector<uint64_t>& bitmap, size_t k) {
+		bool is_variable_length_data = (schema->fields[field_id].type == FieldType::STRING) 
+			|| (schema->fields[field_id].type == FieldType::ARRAY)
+			|| (schema->fields[field_id].type == FieldType::BINARY);
+		size_t mask_start_pos = ((k - 1) * field_type_include_null_count[field_id]) / 64;
+		size_t mask_end_pos = (k * field_type_include_null_count[field_id] - 1) / 64;
+		size_t read_pos = columnar_data_offset  // 列存数据的offset
+			+ (field_id == 0 ? 0 : field_type_offset_list[field_id - 1]) // 字段0的列存数据+字段1的列存数据+...+字段field-1的列存数据
+			+ field_data_len[field_id] + (is_variable_length_data ? field_type_count[field_id] * sizeof(sstable_offset_t) : 0)
+			+ (field_type_include_null_count[field_id] + 7) / 8 * sizeof(uint8_t);
+		read_size = (mask_end_pos - mask_start_pos + 1) * sizeof(uint64_t);
+		// 获取x到lca的mask掩码
+		std::string mask_string;
+		if (!reader->fread(mask_string.data(), read_size, read_pos))
+		{
+			std::cout << "read fail field mask buffer" << std::endl;
+			exit(-1);
+		}
+		std::vector<uint64_t> bitmap.resize((field_type_include_null_count[field_id] + 63) / 64, 0);
+		size_t off = (k - 1) * field_type_include_null_count[field_id] % 64;
+		size_t other = 64 - (field_type_include_null_count[field_id] % 64);
+		if (read_size == 1) {
+			bitmap[0] = (util::GetDecodeFixed<uint64_t>(mask_string.data()) << off) & (~((1 << other) - 1)) ;
+		}
+		else {
+			for (i = 0; i < read_size; i++) {
+				uint64_t current = util::GetDecodeFixed<uint64_t>(mask_string.data() + i * sizeof(uint64_t));
+				if(i == 0) {
+					bitmap[i] = current << off;
+				}
+				if (i == read_size - 1) {
+					if (off != 0) {
+						bitmap[i - 1] |= current >> (64 - off);
+					}
+					else {
+						bitmap[i] = current << off;
+					}
+				}
+				if (i !=0 && i != read_size - 1) {
+					bitmap[i - 1] |= current >> (64 - off);
+					bitmap[i] = current << off;
+				}
+			}
+		}
+	}
+
+	// 现在把x到y的过滤抽象成一个x先到lca的过滤，然后lca进行同步，然后再进行y到lca的过滤，这个函数是x到lca的过滤
+	void DocumentSSTableParser::filter_columnar_data_by_bitmap_from_x_to_y(field_type_t field_id_x, field_type_t field_id_y, std::vector<uint64_t>& bitmap_x,  ValueFilter<T>& value_filter, time_t time) {
+		// 初始的bitmap是x的bitmap，不包括null，此时bitmap长度为x属性列存的个数（不包含null）
+		//        |
+		//        | 经过x属性的null掩码的到包含null的bitmap
+		//        |
+		// bitmap_x_include_null，此时bitmap长度为x属性中null掩码的长度(也和掩码长度一致)
+		//        |
+		//        | 经过x属性的mask的到包含mask的bitmap
+		//        |
+		// bitmap_lca，此时bitmap长度是lca属性中mask的长度（包含null）
+
+		field_type_t field_id_lca = schema->getLCA(field_id_x, field_id_y);
+
+		// 处始bitmap经过过滤的到bitmap_x
+		filter_columnar_data_by_bitmap(field_id_x, bitmap_x, value_filter, time);
+
+		// 直接读x属性的null掩码
+		std::vector<uint64_t> bitmap_x_include_null;
+		get_all_null_mask_for_field_id(field_id_x, bitmap_x_include_null);
 
 		// 进行pdep操作获得bitmap_x_include_null，bitmap_x_include_null一开始是null掩码，然后原地更新成了包含null的bitmap_x_include_null
 		util::bitmap_pdep(bitmap_x, bitmap_x_include_null, bitmap_x_include_null);
+
+
+		size_t lca_high = schema->high[field_id_lca];
+		size_t lca_x = schema->high[field_id_x];
+
+		// mask_start_pos是x到lca的mask在x的mask掩码中的位置（以sizeof(uint64_t）为单位)
+		size_t mask_start_pos = ((lca_x - lca_high) * field_type_include_null_count[field_id_x]) / 64;
+		size_t mask_end_pos = ((lca_x - lca_high + 1) * field_type_include_null_count[field_id_x] - 1) / 64;
+		read_pos += read_size + mask_start_pos * sizeof(uint64_t);
+		read_size = (mask_end_pos - mask_start_pos + 1) * sizeof(uint64_t);
+		// 获取x到lca的mask掩码
+		std::string mask_string;
+		if (!reader->fread(mask_string.data(), read_size, read_pos))
+		{
+			std::cout << "read fail field mask buffer" << std::endl;
+			exit(-1);
+		}
+		std::vector<uint64_t> bitmap_x_lca_mask.resize(bitmap_x_include_null_len);
+		uint8_t last = 0;
+		size_t off = (lca_x - lca_high) * field_type_include_null_count[field_id_x] % 8;
+		for (i = 0; i < read_size; i++) {
+			uint8_t current = util::GetDecodeFixed<uint8_t>(mask_string.data() + i * sizeof(uint8_t));
+			if(i == 0) {
+				bitmap_x_lca_mask[i] = current << off;
+			}
+			else if (i == read_size - 1) {
+				if (off != 0) {
+					bitmap_x_lca_mask[i - 1] |= current >> (8 - off);
+				}
+				else {
+					bitmap_x_lca_mask[i] = current << off;
+				}
+			}
+			else {
+				bitmap_x_lca_mask[i - 1] |= current >> (8 - off);
+				bitmap_x_lca_mask[i] = current << off;
+			}
+			bitmap_x_lca_mask[i] = util::GetDecodeFixed<uint8_t>(mask_string.data() + i * sizeof(uint8_t));
+		}
 		
 		// 一系列操作将bitmap_x_include_null变为bitmap_lca
-		
+		std::vector<uint8_t> bitmap_lca.resize(bitmap_x_include_null_len);
+		// 1. 由于mask掩码右移1位首位补1然后与bitmap_x_include_null进行或操作
+		for (i = 0; i < bitmap_x_include_null_len; i++) {
+			bitmap_x_include_null[i] |= bitmap_x_lca_mask[i] >> 1;
+			if (i == 0) {
+				bitmap_x_include_null[i] |= 1 << 7;
+			}
+			else {
+				bitmap_x_include_null[i] |= bitmap_x_lca_mask[i - 1] << 7;
+			}
+		}
+		// 2. 将bitmap_x_include_null与bitmap_x_lca_mask进行相减操作
+		uint64_t borrow = 0;
+		for (i = bitmap_x_include_null_len - 1; i >= 0; i--) {
+			if (bitmap_x_include_null[i] >= bitmap_x_lca_mask[i] + borrow){
+				bitmap_x_include_null[i] -= bitmap_x_lca_mask[i] + borrow;
+				borrow = 0;
+			}
+			else {
+				bitmap_x_include_null[i] -= bitmap_x_lca_mask[i] + borrow;
+				borrow = 1;
+			}
+		}
+		// 3.
 	}
 }
