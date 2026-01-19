@@ -97,14 +97,18 @@ namespace BACH
 		}
 	}
 
-	// // New: GetDocumentCount
-	// size_t Transaction::GetDocumentCount(collection_id_t collection_id)
-	// {
-	// 	auto collection = db->GetCollectionByCollectionId(collection_id);
-	// 	if (!collection) {
-	// 		std::cerr << "Collection not found: " << collection_id << std::endl;
-	// 		return 0;
-	// 	}
-	// 	return collection->get_document_count();  // No time param, total count
-	// }
+
+	// 从x到y进行过滤
+	/*
+		1. 找到x和y的lca
+		2. 在磁盘中执行x到lca的过滤，同样得到【parser数量】个的bitmap_lca与bitmap_lca_to_root(bitmap_lca_to_root就是lca对root的mask掩码)
+			这一步通过parser.filter_columnar_data_by_bitmap_from_x_to_lca来实现
+		3. 在内存中执行x到lca的过滤，得到一个bitmap_lca与vector<lca_id>，vector<lca_id>是一个跟bitmap_lca对应的lca_id列表
+		4. 将这些bitmap_lca与vector<lca_id>进行互通，也就是当某一个bitmap_lca的某一位为1时，那么对应的vector<lca_id>的在其他bitmap中的相应位也必须为1
+		5. 将这些bitmap_lca和vector<lca_id>当作参数，在内存和磁盘中分别进行lca到y的过滤
+		6. 得到一系列bitmap（磁盘）和vector<lca_id>（内存），这些bitmap和vector<lca_id>就是从x到y的过滤结果
+	*/
+	std::shared_ptr<vector<uint64_t>> Transaction::FilterDocumentByBitmapFromXToY(Collection* collection, doc_id_t doc_id, time_t timestamp) {
+		
+	}
 }

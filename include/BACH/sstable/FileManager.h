@@ -9,10 +9,9 @@
 #include "BloomFilter.h"
 #include "Compaction.h"
 #include "BACH/file/FileWriter.h"
-#include "BACH/label/LabelManager.h"
 #include "BACH/utils/Options.h"
-#include "BACH/sstable/SSTableParser.h"
-#include "BACH/sstable/SSTableBuilder.h"
+#include "BACH/sstable/DocumentSSTableParser.h"
+#include "BACH/sstable/DocumentSSTableBuilder.h"
 #include "BACH/sstable/Version.h"
 
 namespace BACH
