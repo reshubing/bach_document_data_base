@@ -96,9 +96,6 @@ namespace BACH
 		// 主索引：doc_id → pool_index
 		std::shared_ptr<folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>> doc_id2pool_index;
 
-		// 字段索引：按需创建，field_value → doc_ids，目前未实现相关索引
-		std::unordered_map<std::string, std::shared_ptr<folly::ConcurrentSkipList<std::pair<std::string, std::vector<doc_id_t>>, FieldValueComparator>>> field_indexes;
-
 		std::shared_mutex mutex;
 		size_t memory_usage;
 		bool immutable;

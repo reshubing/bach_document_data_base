@@ -79,7 +79,7 @@ namespace BACH
 		 * 获取树结构偏移量
 		 * @return 树结构偏移量
 		 */
-		uint64_t getTreeStructureOffset() const { return tree_structure_offset; }
+		uint64_t getTreeStructureOffset() const { return 0; }
 
 		/**
 		 * 获取列存数据偏移量

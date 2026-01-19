@@ -3,6 +3,8 @@
 #include <random>
 #include <chrono>
 #include <cstdint>
+#include <immintrin.h>
+#include <bitset>
 
 inline uint32_t bitmap_pext(std::vector<uint64_t>& src,
     std::vector<uint64_t>& mask,
@@ -15,27 +17,27 @@ inline uint32_t bitmap_pext(std::vector<uint64_t>& src,
     uint32_t mask_blocks = mask.size();
     uint32_t max_blocks = (src_blocks > mask_blocks) ? src_blocks : mask_blocks;
 
-    for (uint32_t i = 0; i < max_blocks; i++) {
+    for (int i = max_blocks - 1; i >= 0; --i) {
         // 获取当前块的src和mask数据（超出长度则为0）
         uint64_t src_block = (i < src_blocks) ? src[i] : 0;
         uint64_t mask_block = (i < mask_blocks) ? mask[i] : 0;
         if (mask_block == 0) continue; // 掩码块为0，无提取位
 
         // 块内原生PEXT
-        uint64_t tmp_ext = _pext_u64(src_block, mask_block);
+        uint64_t tmp_ext = _pext_u64(src_block, mask_block); 
         // 统计掩码块置1位数量
         uint32_t bit_count = _mm_popcnt_u64(mask_block);
         // 计算本地偏移
-        uint32_t local_offset = global_offset % 64;
+        uint32_t local_offset = global_offset % 64; 
 
         // 拼接结果到dst
         if (local_offset + bit_count <= 64) {
             // 不跨dst块
-            dst_buf |= tmp_ext << local_offset;
+            dst_buf |= (tmp_ext << local_offset);
         } else {
             // 跨dst块，先存当前块，再处理高位
             uint32_t low_bits = 64 - local_offset;
-            dst_buf |= tmp_ext << local_offset;
+            dst_buf |= (tmp_ext << local_offset);
             dst.push_back(dst_buf);
             dst_buf = tmp_ext >> low_bits;
         }
@@ -65,7 +67,7 @@ int main() {
     std::uniform_int_distribution<uint64_t> dis(0, UINT64_MAX);
 
     // 定义向量长度
-    const size_t VECTOR_SIZE = 10000; // 可以根据需要调整
+    const size_t VECTOR_SIZE = 10000000; // 可以根据需要调整
 
     // 生成随机数据
     std::vector<uint64_t> fb(VECTOR_SIZE);
@@ -73,7 +75,7 @@ int main() {
     
 
     for (size_t i = 0; i < VECTOR_SIZE; ++i) {
-        fb[i] = dis(gen);
+        fb[i] = dis(gen) & dis(gen);
         ml[i] = dis(gen);
     }
     ml[ml.size() - 1] |= 1;
@@ -84,9 +86,11 @@ int main() {
     auto start_time_1 = std::chrono::high_resolution_clock::now();
 
     std::vector<uint64_t> mh(VECTOR_SIZE);
-    mh[0] = (1 << 63) | (ml[0] >> 1);
+    mh[0] = (1ULL << 63) | (ml[0] >> 1);
+    // std::cout<< std::bitset<64>(mh[0]) <<" mh\n";
     for (size_t i = 1; i < VECTOR_SIZE; ++i) {
         mh[i] = (ml[i-1] << 63) | (ml[i] >> 1);
+        // std::cout<< std::bitset<64>(mh[i]) <<" mh\n";
     }
 
     // 结果向量
@@ -95,29 +99,36 @@ int main() {
     // res = fb | mh
     for (size_t i = 0; i < VECTOR_SIZE; ++i) {
         res[i] = fb[i] | mh[i];
+        // std::cout<< std::bitset<64>(res[i]) << " fb|mh\n"; 
     }
 
     // res = res - ml
     uint64_t borrow = 0;
-    for (size_t i = 0; i < VECTOR_SIZE; ++i) {
-        if(res[i] >= mh[i] + borrow) {
-            res[i] -= mh[i] + borrow; 
+    for (int i = VECTOR_SIZE - 1; i >= 0; i--) {
+        if(res[i] >= ml[i] + borrow) {
+            res[i] -= ml[i] + borrow; 
             borrow = 0;
         }
         else {
-            res[i] -= mh[i] + borrow; 
+            res[i] -= ml[i] + borrow; 
             borrow = 1; 
         }
+        //  std::cout<<std::bitset<64>(res[i]) << "res - ml\n";
     }
     
     // res = res | fb
     for (size_t i = 0; i < VECTOR_SIZE; ++i) {
+        // std::cout<< std::bitset<64>(res[i]) <<" ff---\n" << std::bitset<64>(fb[i]) << " ff+++\n"; 
         res[i] |= fb[i];
+        // std::cout<< std::bitset<64>(res[i]) <<" ---\n" << std::bitset<64>(fb[i]) << " +++\n";
     }
 
-    // res = PEXT(res,fb)
+    // res = PEXT(res,mh)
     std::vector<uint64_t> ans1;
-    bitmap_pext(res, fb, ans1);
+    bitmap_pext(res, mh, ans1);
+    // for (int i=0;i<ans1.size();i++){
+    //     std::cout<< std::bitset<64>(ans1[i]) <<" ans1\n";
+    // }
 
     // 结束计时
     auto end_time_1 = std::chrono::high_resolution_clock::now();
@@ -130,31 +141,39 @@ int main() {
 
     std::vector<uint64_t> ans2;
     bool all_zero = true;
-    size_t num = 0;
+    uint64_t num = 0;
     uint64_t ans = 0;
-    for (size_t i = 0; i < VECTOR_SIZE; ++i) {
-        for(size_t j = 0; j < 64; ++j) {
-            if(fb[i] & 1) {
+    bool flag = false;
+    for (int i = VECTOR_SIZE - 1; i >= 0; --i) {
+        for(int j = 0; j < 64; ++j) {
+            if(ml[i] & (1ULL << j)) {
+                if (flag) {
+                    if (!all_zero) {
+                        ans |= 1ULL << num;
+                    }
+                    all_zero = true;
+                    num ++;
+                    if(num == 64) {
+                        ans2.push_back(ans);
+                        ans = 0;
+                        num = 0;
+                    }
+                }
+                else {
+                    flag = true;
+                }
+            }
+            if(fb[i] & (1ULL << j)) {
                 all_zero = false;
             }
-            if(ml[i] & 1) {
-                num ++;
-                if (all_zero) {
-                    ans <<= 1;
-                    ans |= 1;
-                    all_zero = false;
-                }
-                if(num == 64) {
-                    ans2.push_back(ans);
-                    ans = 0;
-                }
-            }
-            fb[i] >>= 1;
-            ml[i] >>= 1;
+            // std::cout<< std::bitset<64>(ans) <<" "<<num<<" ans\n";
         } 
     }
+    if(!all_zero) {
+        ans |= 1ULL << num;
+    }
     if(num != 0){
-        ans2.push_back(ans << (64 - num));
+        ans2.push_back(ans);
     }
 
     // 结束计时
@@ -181,9 +200,10 @@ int main() {
     // 结果验证
     std::cout << "\n=== 结果验证 ===" << std::endl;
     bool has_error = false;
-    for (size_t i = 0; i < ans1.size(); ++i) {
+    size_t len = ans1.size();
+    for (size_t i = 0; i < len; ++i) {
         if (i >= ans2.size() || ans1[i] != ans2[i]) {
-            std::cout << "结果不匹配! i = " << i << ", ans1 = " << ans1[i] << ", ans2 = " << (i < ans2.size() ? ans2[i] : 0) << std::endl;
+            std::cout << "结果不匹配! i = " << i << ", ans1 = " << std::bitset<64>(ans1[i]) << ", ans2 = " << std::bitset<64>(i < ans2.size() ? ans2[i] : 0) << std::endl;
             has_error = true;
         }
     }
