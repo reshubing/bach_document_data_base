@@ -45,6 +45,21 @@ namespace BACH
 		field_type_t getLCA(field_type_t field_id_x, field_type_t field_id_y) const {
 			return lca_map[std::make_pair(field_id_x, field_id_y)];
 		}
+
+		// 会返回schema树中从lca到x的路径，需要保证field_id_lca一定是field_id_x的祖先
+		std::vector<size_t> get_path_from_lca_to_x(size_t field_id_lca, size_t field_id_x) const {
+			std::vector<size_t> path;
+			size_t current_field_id = field_id_x;
+			while (current_field_id != field_id_lca) {
+				if (pre[current_field_id] == SIZE_MAX) {
+					throw std::runtime_error("field_id_lca is not the ancestor of field_id_x");
+				}
+				path.push_back(current_field_id);
+				current_field_id = pre[current_field_id];
+			}
+			path.push_back(field_id_lca);
+			return path.reverse();
+		}
 	};
 
 	// 主键值类型（复合主键使用|分隔的字符串形式）
@@ -89,7 +104,7 @@ namespace BACH
         // todo() 更新时，doc放doc_pool，doc_id->idx放primary_index（primary_index改为docId_index），以及field_indexes同时插入
         // 这个地方不能好几个锁，会死锁
 		collection_id_t collection_id;
-		shard_id_t shard_id;        // 通过doc_id计算得到
+		shard_id_t shard_id;        // 分片ID，内存一共两个分片，一个分片落盘的时候就把事务插入到另一个分片
 
 		ConcurrentArray<DocumentEntry> doc_pool;  // 文档数据池
 
@@ -113,7 +128,8 @@ namespace BACH
 		collection_id_t collection_id;
 		std::string name;
 
-		std::unordered_map<shard_id_t, std::shared_ptr<DocumentShard>> active_shards;
+		// 一共两个shard，active_shards[0]是当前活跃的分片，active_shards[1]是当前不活跃的分片
+		std::array<std::shared_ptr<DocumentShard>, 2> active_shards;
 		std::atomic<doc_id_t> next_doc_id;
 
 		std::set<std::string> indexed_fields;
@@ -128,8 +144,8 @@ namespace BACH
 		DocumentCollection(collection_id_t id, const std::string& n);
 		~DocumentCollection() = default;
 
-		std::shared_ptr<DocumentShard> get_or_create_shard(doc_id_t doc_id);
-		shard_id_t get_shard_id(doc_id_t doc_id) const;
+		std::shared_ptr<DocumentShard> get_active_shard() {return active_shards[0];};
+		std::shared_ptr<DocumentShard> get_inactive_shard() {return active_shards[1];};
 
 		// Schema管理
 		void set_schema(const CollectionSchema& schema_def);

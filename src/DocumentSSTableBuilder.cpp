@@ -81,7 +81,7 @@ namespace BACH
 			// 叶子节点：提取数据到对应字段
 			size_t field_type = current_schema_->fields[field_id].type;
 
-			if (tree_entry.begin > tree_entry.end) {
+			if (tree_entry.end == (uint16_t)-1) {
 				field_type_include_null_count[field_id]++;
 			}
 			else {
@@ -122,14 +122,14 @@ namespace BACH
 			}
 
 			// 计算null掩码
-			bool not_null_flag = (tree_entry.begin <= tree_entry.end);
-			int null_mask_len = field_type_include_null_count[field_id] % 8;
+			bool not_null_flag = (tree_entry.end != (uint16_t)-1);
+			size_t null_mask_len = (size_t)field_type_include_null_count[field_id] % 64;
 			auto &bitmap = field_type_include_null_bitmap[field_id];
 			if (null_mask_len == 0) {
-				bitmap.push_back(not_null_flag ? 128 : 0); // 128是 1 << 7
+				bitmap.push_back(not_null_flag ? (1 << 63) : 0); 
 			}
 			else if (not_null_flag){
-				bitmap.back() |= (1 << (7 - null_mask_len));
+				bitmap.back() |= (1 << (63 - null_mask_len));
 			}
 
 			// 计算LCA
@@ -162,8 +162,31 @@ namespace BACH
 
 		} else {
 			// 非叶子节点：递归遍历子节点
-			singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, field_type_count[field_id]++));
+			if (tree_entry.end == (uint16_t)-1) {
+				// 说明这个非叶子节点是null
+				field_type_include_null_count[field_id]++;
+			}
+			else {
+				field_type_include_null_count[field_id]++;
+				// 根据字段id存入对应的field_value_list位置
+				auto& field_pair = document_field_data[field_id];
+				storeFixedLengthData(field_id, tree_entry.begin, FieldType::UINT8, field_pair);	
+				singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, field_type_count[field_id]++));
+			}
+			
 
+			// 计算null掩码
+			bool not_null_flag = (tree_entry.end != (uint16_t)-1);
+			size_t null_mask_len = (size_t)field_type_include_null_count[field_id] % 64;
+			auto &bitmap = field_type_include_null_bitmap[field_id];
+			if (null_mask_len == 0) {
+				bitmap.push_back(not_null_flag ? (1 << 63) : 0); 
+			}
+			else if (not_null_flag){
+				bitmap.back() |= (1 << (63 - null_mask_len));
+			}
+			
+			// 计算LCA
 			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) {
 				mask_list[field_id].push_back(0);
 			} else {
@@ -336,8 +359,8 @@ namespace BACH
 			}
 
 			// 写入这个字段对应的mask
-			uint8_t x = 0; // 用于将mask转成bitmap,每个char存8个mask，所以x每到8则写入一个char,同时x清空
-			int count = 0;
+			uint64_t x = 0; // 用于将mask转成bitmap,x每到64则写入一个uint64_t,同时x清空
+			size_t count = 0;
 
 			// mask_list从1开始读，然后末尾再放个0，也就是把原来的mask_list[0]给移到末尾去了
 			mask_list[i].push_back(0);
@@ -346,7 +369,7 @@ namespace BACH
 				for (size_t j = 1; j < mask_list[i].size(); j++) {
 					x |= (mask_list[i][j] < k);
 					count++;
-					if (count == 8) {
+					if (count == 64) {
 						util::PutFixed(columnar_row, x);
 						x = 0;
 						count = 0;
@@ -357,7 +380,7 @@ namespace BACH
 				}
 			}
 			if(count != 0) {
-				x <<= 7 - count;
+				x <<= 63 - count;
 				util::PutFixed(columnar_row, x);
 			}
 

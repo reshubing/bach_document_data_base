@@ -48,25 +48,6 @@ namespace BACH
 		return total;
 	}
 
-	std::shared_ptr<DocumentShard> DocumentCollection::get_or_create_shard(doc_id_t doc_id) {
-		shard_id_t shard_id = get_shard_id(doc_id);
-
-		std::unique_lock lock(mutex);
-		auto it = active_shards.find(shard_id);
-		if (it != active_shards.end()) {
-			return it->second;
-		}
-
-		// 创建新分片
-		auto shard = std::make_shared<DocumentShard>(collection_id, shard_id);
-		active_shards[shard_id] = shard;
-		return shard;
-	}
-
-	shard_id_t DocumentCollection::get_shard_id(doc_id_t doc_id) const {
-		return (doc_id - 1) / Options::DOCS_PER_SHARD;
-	}
-
 	doc_id_t DocumentCollection::add_new_document(const document_t& document, time_t now_time) {
 		// 创建文档条目并解析JSON
 		DocumentEntry entry(0, document, now_time);
@@ -92,9 +73,8 @@ namespace BACH
 
 	// is_new_doc为true表示是新文档，false表示是更新文档
 	doc_id_t DocumentCollection::add_document(DocumentEntry& entry, doc_id_t doc_id, time_t now_time, bool is_new_doc) {
-		auto shard = get_or_create_shard(doc_id);
+		auto shard = get_active_shard();
 
-		std::unique_lock<std::shared_mutex> lock(shard->mutex);
 		if (now_time > shard->max_time) {
 			shard->max_time = now_time;
 		}
@@ -148,8 +128,7 @@ namespace BACH
 	// 这里分成两个函数，get_document_json和get_document_tree_structure，一个是以json串的形式给出，一个是把json串和树结构都给出来
 	std::shared_ptr<document_t> DocumentCollection::get_document_json(doc_id_t doc_id, time_t now_time) {
 		// 1. 从内存中查询
-		auto shard = get_or_create_shard(doc_id);
-		std::shared_lock<std::shared_mutex> lock(shard->mutex);
+		auto shard = get_active_shard();
 
 		// 直接从跳表查找文档位置
 		using SkipListType = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>;
@@ -178,8 +157,7 @@ namespace BACH
 	}
 	
 	std::shared_ptr<DocumentEntry> DocumentCollection::get_document_entry(doc_id_t doc_id, time_t now_time) {
-		auto shard = get_or_create_shard(doc_id);
-		std::shared_lock<std::shared_mutex> lock(shard->mutex);
+		auto shard = get_active_shard();
 
 		// 直接从跳表查找文档位置
 		using SkipListType = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>;
@@ -212,10 +190,7 @@ namespace BACH
 		if (doc_id == 0) {
 			throw std::runtime_error("Document with primary key not found");
 		}
-		auto shard = get_or_create_shard(doc_id);
-
-		// 上写锁进行写操作
-		std::unique_lock<std::shared_mutex> write_lock(shard->mutex);
+		auto shard = get_active_shard();
 
 		// 预计算pool_index
 		idx_t predicted_pool_index = shard->doc_pool.size();

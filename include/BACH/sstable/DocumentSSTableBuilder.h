@@ -101,12 +101,12 @@ namespace BACH
 		sstable_offset_t doc_msg_list_offset; // doc_id_list的索引
 
 		// 文档数据
-		std::vector<uint16_t> field_type_count; // 文档字段类型的字段数据计数
+		std::vector<uint32_t> field_type_count; // 文档字段类型的字段数据计数
 		std::vector<uint64_t> field_data_len; // 文档字段类型的字段数据长度，主要是为变长数据存的，定长数据就是sizeof(type)*field_type_count[i]，而变长数据就是变长数据的数据部分长度
-		std::vector<uint16_t> field_type_include_null_count; // 文档字段类型的字段数据包含null的计数
-		std::vector<std::vector<uint8_t>> field_type_include_null_bitmap; // field_id对应的null掩码的bitmap
+		std::vector<uint32_t> field_type_include_null_count; // 文档字段类型的字段数据包含null的计数
+		std::vector<std::vector<uint64_t>> field_type_include_null_bitmap; // field_id对应的null掩码的bitmap
 		std::vector<std::pair<std::string, std::string>> document_field_data; // 文档的字段数据
-		std::vector<std::pair<field_type_t, uint16_t>> singel_json_field_type_and_pos_in_columnar_data; // first为字段类型,second为字段在列式数据中的位置,与memorymanager中的doc_pool对齐的
+		std::vector<std::pair<field_type_t, uint32_t>> singel_json_field_type_and_pos_in_columnar_data; // first为字段类型,second为字段在列式数据中的位置,与memorymanager中的doc_pool对齐的
 
 		// CSR数据
 		std::vector<tree_structure_t> csr_list;

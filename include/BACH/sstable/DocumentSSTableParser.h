@@ -184,13 +184,13 @@ namespace BACH
 		std::vector<size_t> field_mask_buffer_pos;
 		std::vector<size_t> field_mask_buffer_len;
 		std::vector<size_t> field_mask_now_pos;
-		std::vector<uint8_t> field_mask_now_value; // 记录每个字段的当前读出的掩码
+		std::vector<uint64_t> field_mask_now_value; // 记录每个字段的当前读出的掩码
 
 		// 字段类型偏移量列表
 		std::vector<sstable_offset_t> field_type_offset_list; // 每个字段类型的偏移量
 		std::vector<uint64_t> field_data_len; // 每个字段类型的字段数据部分的长度，主要是为变长数据存的，定长数据就是sizeof(type)*field_type_count[i]，而变长数据就是变长数据的数据部分长度(不包括offset)
-		std::vector<uint16_t> field_type_count; // 每个字段类型的计数
-		std::vector<uint16_t> field_type_include_null_count; // 文档字段类型的字段数据包含null的计数
+		std::vector<uint32_t> field_type_count; // 每个字段类型的计数
+		std::vector<uint32_t> field_type_include_null_count; // 文档字段类型的字段数据包含null的计数
 
 		// null掩码部分
 		std::vector<std::string> field_null_mask_read_buffers;
