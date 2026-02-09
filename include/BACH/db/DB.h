@@ -3,7 +3,7 @@
 #include <set>
 #include <sys/resource.h>
 #include "BACH/file/FileReaderCache.h"
-#include "BACH/label/LabelManager.h"
+#include "BACH/memory/DocumentCollectionManager.h"
 #include "BACH/memory/MemoryManager.h"
 #include "BACH/sstable/FileManager.h"
 #include "BACH/sstable/Version.h"
@@ -28,17 +28,14 @@ namespace BACH
 		void UpdateCollection(const std::string& collection_name, const CollectionSchema& collection_schema);
 		std::shared_ptr<DocumentCollection> GetCollectionByCollectionId(collection_id_t collection_id);
 		std::shared_ptr<DocumentCollection> GetCollectionByCollectionName(const std::string& collection_name);
-		std::vector<std::shared_ptr<DocumentCollection>> GetAllCollectionLabels();
+		std::vector<std::shared_ptr<DocumentCollection>> GetAllCollections();
 		//compact all documents in the collection
 		void CompactAll(double_t ratio = 0.0);
 		void ProgressVersion(VersionEdit* edit, time_t time,
 			std::shared_ptr<SizeEntry> size = NULL, bool force_level = false);
 
-		//void Persistence(std::string_view label, vertex_t merge_id);
-		//void TestMerge(Compaction& x, idx_t type);
-
 		std::shared_ptr<Options> options;
-		std::unique_ptr<DocumentCollectionManager> DocCollectionManager;
+		std::unique_ptr<DocumentCollectionManager> DocumentCollectionManager;
 		std::unique_ptr<MemoryManager> Memtable;
 		std::unique_ptr<FileManager> Files;
 		std::unique_ptr<FileReaderCache> ReaderCaches;

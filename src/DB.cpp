@@ -27,10 +27,9 @@ namespace BACH
 			}
 			ReaderCaches = std::make_unique<FileReaderCache>(0, options->STORAGE_DIR + "/");
 		}
-		Labels = std::make_unique<LabelManager>();
 		Memtable = std::make_unique<MemoryManager>(this);
 		Files = std::make_unique<FileManager>(this);
-		DocCollectionManager = std::make_unique<DocumentCollectionManager>();
+		DocumentCollectionManager = std::make_unique<DocumentCollectionManager>();
 		for (idx_t i = 0; i < _options->NUM_OF_COMPACTION_THREAD; ++i)
 		{
 			compact_thread.push_back(std::make_shared<std::thread>(
@@ -67,27 +66,27 @@ namespace BACH
 
 	collection_id_t DB::AddCollection(const std::string& collection_name, const CollectionSchema& collection_schema)
 	{
-		return DocCollectionManager->add_collection(collection_name, collection_schema);
+		return DocumentCollectionManager->add_collection(collection_name, collection_schema);
 	}
 
 	void DB::UpdateCollection(const std::string& collection_name, const CollectionSchema& collection_schema)
 	{
-		DocCollectionManager->update_collection(collection_name, collection_schema);
+		DocumentCollectionManager->update_collection(collection_name, collection_schema);
 	}
 
 	std::shared_ptr<DocumentCollection> DB::GetCollectionByCollectionId(collection_id_t collection_id)
 	{
-		return DocCollectionManager->get_collection(collection_id);
+		return DocumentCollectionManager->get_collection(collection_id);
 	}
 
 	std::shared_ptr<DocumentCollection> DB::GetCollectionByCollectionName(const std::string& collection_name)
 	{
-		return DocCollectionManager->get_collection(collection_name);
+		return DocumentCollectionManager->get_collection(collection_name);
 	}
 
-	std::vector<std::shared_ptr<DocumentCollection>> DB::GetAllCollectionLabels()
+	std::vector<std::shared_ptr<DocumentCollection>> DB::GetAllCollections()
 	{
-		return DocCollectionManager->get_all_collections();
+		return DocumentCollectionManager->get_all_collections();
 	}
 
 	void DB::CompactAll(double_t ratio)
