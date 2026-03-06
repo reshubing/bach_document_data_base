@@ -192,7 +192,7 @@ namespace BACH
 		return true;
 	}
 
-	bool DocumentSSTableParser::getNowDocTreeStructure()
+	bool DocumentSSTableParser::getNextDocTreeStructure()
 	{
 		if (doc_cnt_now > doc_count)
 		{
@@ -259,15 +259,8 @@ namespace BACH
 		return flag;
 	} 
 
-	// 为了兼容树合并的那个版本，所以用这个函数，每次调用都会获取当前字段类型下一个字段的值，当前字段的计数index会自动++
 	template<typename T>
 	std::pair<bool, T> DocumentSSTableParser::getNextFieldValue(field_type_t field_id, time_t time)
-	{
-		return getNowFieldValue<T>(field_id, time);
-	}
-
-	template<typename T>
-	std::pair<bool, T> DocumentSSTableParser::getNowFieldValue(field_type_t field_id, time_t time)
 	{
 		// 检查字段索引是否有效
 		if (field_id >= schema->fields.size()) {

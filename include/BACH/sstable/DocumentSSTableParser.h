@@ -32,30 +32,17 @@ namespace BACH
 		 * 获取当前文档的树结构（CSR数据）
 		 * @return 是否成功获取
 		 */
-		bool getNowDocTreeStructure();
+		bool getNextDocTreeStructure();
 
 		/**
-		 * 获取当前文档指定字段的值
+		 * 获取当前文档指定字段的值,在列存遍历字段的时候使用,每次调用都会获取当前字段的值，当前字段的计数index会自动++
+		 * getNowFieldValue会根据now_pos来得到当前遍历的值，并且会now_pos++，下一次调用getNowFieldValue就会得到下一个值 
 		 * @param field_id 字段索引
 		 * @return 字段值
 		 */
 		template<typename T>
-		std::pair<bool, T> getNowFieldValue(field_type_t field_id, time_t time);
+		std::pair<bool, T> getNextFieldValue(field_type_t field_id, time_t time);
 
-		/**
-		 * 获取下一个文档指定字段的掩码,在列存遍历字段的时候使用
-		 * @param field_id 字段索引
-		 * @return 字段掩码
-		 */
-		bool getNextMask(size_t field_id);
-
-		/**
-		 * 获取下一个文档指定字段的值,在列存遍历字段的时候使用
-		 * @param field_id 字段索引
-		 * @return 字段值
-		 */
-		template<typename T>
-		std::pair<bool, T> getNextFieldValue(field_type_t field_id, time_t time);	
 
 		/**
 		 * 获取当前文档的ID

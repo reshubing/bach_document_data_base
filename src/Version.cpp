@@ -77,99 +77,77 @@ namespace BACH
 	{
 		collection_id_t collection_id = edit->EditFileList.begin()->collection_id;
 		idx_t level = edit->EditFileList.begin()->level;
-		doc_id_t doc_id_b = edit->EditFileList.begin()->doc_id_b;
 		Compaction* c = NULL;
-		// if (force_level)
-		// {
-		// 	c = new Compaction();
-		// 	c->doc_id_b = doc_id_b;
-		// 	c->collection_id = collection_id;
-		// 	c->target_level = level;
-		// 	auto iter = std::lower_bound(FileIndex[collection_id][level].begin(),
-		// 		FileIndex[collection_id][level].end(),
-		// 		std::make_pair(doc_id_b + 1, (idx_t)0),
-		// 		FileCompareWithPair);
-		// 	if (iter == FileIndex[collection_id][level].end() || (*iter)->doc_id_b != doc_id_b)
-		// 		return NULL;
-		// 	for (; iter != FileIndex[collection_id][level].end() && (*iter)->doc_id_b == doc_id_b; --iter)
-		// 		if (!(*iter)->merging)
-		// 		{
-		// 			c->file_list.push_back(*iter);
-		// 			(*iter)->merging = true;
-		// 			if (iter == FileIndex[collection_id][level].begin())
-		// 				break;
-		// 		}
-		// 		else
-		// 		{
-		// 			break;
-		// 		}
-		// 	if (c->file_list.size() <= 1)
-		// 	{
-		// 		for (auto i : c->file_list)
-		// 			i->merging = false;
-		// 		delete c;
-		// 		c = NULL;
-		// 	}
-		// }
-		if (level == db->options->MAX_LEVEL - 1)
+
+		// 如果是最后一层，不需要继续合并
+		if (level >= db->options->MAX_LEVEL - 1)
 		{
 			return c;
 		}
-		vertex_t num = util::ClacFileSize(
-			db->options, level) * db->options->FILE_MERGE_NUM;
-		vertex_t tmp = (num == 0) ? 0 : doc_id_b / num;
-		auto iter1 = std::lower_bound(FileIndex[collection_id][level].begin(),
-			FileIndex[collection_id][level].end(),
-			std::make_pair(tmp * num, (idx_t)0),
-			FileCompareWithPair);
-		auto iter2 = std::lower_bound(FileIndex[collection_id][level].begin(),
-			FileIndex[collection_id][level].end(),
-			std::make_pair((tmp + 1) * num, (idx_t)0),
-			FileCompareWithPair);
-		size_t cnt = 0;
-		for (auto i = iter1; i != iter2; ++i)
-			if (!(*i)->merging)
-				cnt += (*i)->file_size;
-		if (cnt < db->options->MEM_TABLE_MAX_SIZE
-			* util::fast_pow(db->options->FILE_MERGE_NUM, level + 1))
+
+		// 检查当前层是否超过了最大SSTable数量限制
+		if (FileIndex.size() <= collection_id || FileIndex[collection_id].size() <= level)
 		{
-			if (FileTotalSize[collection_id][level] < db->options->LEVEL_0_MAX_SIZE
-				* util::fast_pow(db->options->LEVEL_SIZE_RITIO, level))
-				return c;
-			bool flag;
-			do
-			{
-				flag = true;
-				vertex_t index = rand() % FileIndex[collection_id][level].size();
-				doc_id_b = FileIndex[collection_id][level][index]->doc_id_b;
-				tmp = doc_id_b / num;
-				iter1 = std::lower_bound(FileIndex[collection_id][level].begin(),
-					FileIndex[collection_id][level].end(),
-					std::make_pair(tmp * num, (idx_t)0),
-					FileCompareWithPair);
-				iter2 = std::lower_bound(FileIndex[collection_id][level].begin(),
-					FileIndex[collection_id][level].end(),
-					std::make_pair((tmp + 1) * num, (idx_t)0),
-					FileCompareWithPair);
-				for (auto i = iter1; i != iter2; ++i)
-					if (!(*i)->merging)
-					{
-						flag = false;
-						break;
-					}
-			} while (flag);
+			return c; // 当前层没有文件，不需要合并
 		}
-		if (c == NULL)
-			c = new Compaction();
-		c->doc_id_b = tmp * num;
-		c->collection_id = collection_id;
-		c->target_level = level + 1;
-		for (auto i = iter1; i != iter2; ++i)
-			if (!(*i)->merging)
-			{
-				c->file_list.push_back(*i);
-				(*i)->merging = true;
+
+		size_t current_sstable_count = FileIndex[collection_id][level].size();
+		size_t max_sstable_count = db->options->GetMaxSSTableCountForLevel(level);
+
+		// 如果当前层SSTable数量未超过限制，则不需要合并
+		if (current_sstable_count <= max_sstable_count)
+		{
+			return c;
+		}
+
+		// 找到当前层 file_id 最小的 k 个文件（最旧的 k个sstable）
+		size_t k = current_sstable_count - max_sstable_count;
+		auto& level_files = FileIndex[collection_id][level];
+
+		// 使用 partial_sort_copy 获取最小的 k 个元素（不改变原数组顺序）
+		std::vector<FileMetaData*> min_k_files(k);
+		std::partial_sort_copy(
+			level_files.begin(), level_files.end(),
+			min_k_files.begin(), min_k_files.end(),
+			[](FileMetaData* a, FileMetaData* b) {
+				return a->file_id < b->file_id;
+			});
+
+		c = new Compaction();
+		// 将 k 个最小的文件放入 merge_file_list
+		doc_id_t min_doc_id_b = std::numeric_limits<doc_id_t>::max();
+		doc_id_t max_doc_id_e = std::numeric_limits<doc_id_t>::min();
+		for (size_t i = 0; i < k; ++i) {
+			c->merge_file_list.push_back(min_k_files[i]);
+			min_k_files[i]->merging = true;
+			if (min_k_files[i]->doc_id_b < min_doc_id_b) {
+				min_doc_id_b = min_k_files[i]->doc_id_b;
 			}
+			if (min_k_files[i]->doc_id_e > max_doc_id_e) {
+				max_doc_id_e = min_k_files[i]->doc_id_e;
+			}
+		}
+
+		c->doc_id_b = min_doc_id_b;
+		c->label_id = collection_id;
+		c->target_level = level + 1;
+
+		// 找到 level + 1 层所有与 merge_file_list 中文件重叠的文件
+		if (FileIndex[collection_id].size() > level + 1) {
+			auto& next_level_files = FileIndex[collection_id][level + 1];
+			auto iter1 = std::lower_bound(next_level_files.begin(), next_level_files.end(),
+				std::make_pair(min_doc_id_b, (idx_t)0), FileCompareWithPair);
+			auto iter2 = std::lower_bound(next_level_files.begin(), next_level_files.end(),
+				std::make_pair(max_doc_id_e + 1, (idx_t)0), FileCompareWithPair);
+
+			for (auto i = iter1; i != iter2; ++i) {
+				if (!(*i)->merging) {
+					c->original_file_list.push_back(*i);
+					(*i)->merging = true;
+				}
+			}
+		}
+
 		return c;
 	}
 

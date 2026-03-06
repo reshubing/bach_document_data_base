@@ -13,6 +13,7 @@ namespace BACH
 	using collection_id_t = uint16_t;    // 集合labelID
 	using document_t = std::string;      // 文档内容(JSON字符串)
 	using shard_id_t = uint32_t;         // 分片ID
+	using label_t = uint16_t;            // 标签ID（兼容旧代码）
 
 	// 主键值类型（复合主键使用|分隔的字符串形式）
 	using PrimaryKeyValue = std::string;
@@ -20,7 +21,7 @@ namespace BACH
 	using sstable_offset_t = uint64_t;
 	using tree_structure_t = uint16_t;
 	using field_type_t = uint16_t;
-	using field_value_pos_in_columnar_data_t = uint16_t;
+	using field_value_pos_in_columnar_data_t = uint32_t;
 	using doc_offset_t = uint32_t;
 	using idx_t = uint32_t;
 	using time_t = uint64_t;
@@ -41,8 +42,9 @@ namespace BACH
 		TIMESTAMP,
 		BINARY,
 	};
+
+	// 常量定义
 	const unsigned long singel_filter_allocation_size = sizeof(size_t) + sizeof(idx_t);
-	const unsigned long singel_edge_total_info_size = sizeof(vertex_t) + sizeof(edge_property_t);
 	const idx_t NONEINDEX = UINT32_MAX;
 	const doc_id_t MAXDOCID = UINT64_MAX;
 	const time_t MAXTIME = UINT64_MAX;

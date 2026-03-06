@@ -29,8 +29,6 @@ namespace BACH
 		std::shared_ptr<DocumentCollection> GetCollectionByCollectionId(collection_id_t collection_id);
 		std::shared_ptr<DocumentCollection> GetCollectionByCollectionName(const std::string& collection_name);
 		std::vector<std::shared_ptr<DocumentCollection>> GetAllCollections();
-		//compact all documents in the collection
-		void CompactAll(double_t ratio = 0.0);
 		void ProgressVersion(VersionEdit* edit, time_t time,
 			std::shared_ptr<SizeEntry> size = NULL, bool force_level = false);
 

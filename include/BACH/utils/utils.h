@@ -280,27 +280,11 @@ namespace BACH
 					ans *= a;
 			return ans;
 		}
-		inline vertex_t ClacFileSize(
+		inline size_t ClacFileSize(
 			std::shared_ptr<BACH::Options> options, idx_t level)
 		{
 			return options->MEMORY_MERGE_NUM * fast_pow(
 				options->FILE_MERGE_NUM, level);
-		}
-		inline vertex_pair_t make_vertex_pair(vertex_t src, vertex_t dst)
-		{
-			return ((vertex_pair_t)src << (sizeof(vertex_t) * 8)) | dst;
-		}
-		inline vertex_edge_pair_t make_vertex_edge_pair(vertex_t dst, edge_t edge)
-		{
-			return ((vertex_edge_pair_t)(dst + 1) << (sizeof(vertex_t) * 8)) | edge;
-		}
-		inline vertex_t unzip_pair_first(vertex_edge_pair_t x)
-		{
-			return (vertex_t)(x >> (sizeof(vertex_t) * 8)) - 1;
-		}
-		inline edge_t unzip_pair_second(vertex_edge_pair_t x)
-		{
-			return (edge_t)(x & (((vertex_edge_pair_t)1 << (sizeof(vertex_t) * 8)) - 1));
 		}
 		inline size_t highbit(size_t x)
 		{

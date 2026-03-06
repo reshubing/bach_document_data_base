@@ -89,118 +89,6 @@ namespace BACH
 		return DocumentCollectionManager->get_all_collections();
 	}
 
-	void DB::CompactAll(double_t ratio)
-	{
-		if(options->MERGING_STRATEGY != Options::MergingStrategy::LEVELING)
-			return;
-		//Memtable->PersistenceAll();
-		while (working_compact_thread.load() > 0 || !Files->CompactionList.empty())
-		{
-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		}
-		for (idx_t level = 0; level < options->MAX_LEVEL - 1; level++)
-		{
-			auto v = current_version;
-			for(collection_id_t label = 0; label < v->FileIndex.size(); label++)
-			{
-				if(v->FileIndex[label].size() <= level)
-					continue;
-				if(v->FileIndex[label][level].size() == 1)
-					continue;
-				auto &i = v->FileIndex[label];
-				vertex_t last = 0;
-				auto &j = i[level];
-				if(j.size() == 0)
-					continue;
-				size_t idx = 1;
-				vertex_t bound = std::round(ratio * j.size());
-				if(bound == 0)
-					continue;
-				for(; idx < j.size() && idx < bound; idx++)
-					if((j[idx]->doc_id_b - j[last]->doc_id_b)
-						/ util::ClacFileSize(options, level + 1) != 0)
-					{
-						Compaction x;
-						x.file_id = -1;
-						x.label_id = j[last]->label;
-						x.target_level = j[last]->level + 1;
-						x.doc_id_b = j[last]->doc_id_b;
-						for(size_t k = last; k < idx; k++)
-						{
-							j[k]->merging = true;
-							x.file_list.push_back(j[k]);
-						}
-						Files->CompactionList.push(x);
-						last = idx;
-					}
-				for(; idx < j.size() - 1 && j[idx]->doc_id_b == j[idx + 1]->doc_id_b; idx++);
-				if(idx - last > 1)
-				{
-					Compaction x;
-					x.file_id = -1;
-					x.label_id = j[last]->label;
-					x.target_level = j[last]->level + 1;
-					x.doc_id_b = j[last]->doc_id_b;
-					for(size_t k = last; k < idx; k++)
-					{
-						j[k]->merging = true;
-						x.file_list.push_back(j[k]);
-					}
-					Files->CompactionList.push(x);
-				}
-			}
-			Files->CompactionCV.notify_all();
-			while (working_compact_thread.load() > 0 || !Files->CompactionList.empty())
-			{
-				std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			}
-		}
-		auto v = current_version;
-		for(auto &i: v->FileIndex)
-			for(auto &j: i)
-				if(j.size() > 0)
-				{
-					vertex_t last = 0;
-					for(size_t idx = 1; idx < j.size(); idx++)
-						if(j[idx]->doc_id_b != j[last]->doc_id_b)
-						{
-							if(idx - last > 1)
-							{
-								Compaction x;
-								x.file_id = -1;
-								x.label_id = j[last]->label;
-								x.target_level = j[last]->level;
-								x.doc_id_b = j[last]->doc_id_b;
-								for(size_t k = last; k < idx; k++)
-								{
-									j[k]->merging = true;
-									x.file_list.push_back(j[k]);
-								}
-								Files->CompactionList.push(x);
-							}
-							last = idx;
-						}
-					if(j.size() - last > 1)
-					{
-						Compaction x;
-						x.file_id = -1;
-						x.label_id = j[last]->label;
-						x.target_level = j[last]->level;
-						x.doc_id_b = j[last]->doc_id_b;
-						for(size_t k = last; k < j.size(); k++)
-						{
-							j[k]->merging = true;
-							x.file_list.push_back(j[k]);
-						}
-						Files->CompactionList.push(x);
-					}
-				}
-		Files->CompactionCV.notify_all();
-		while (working_compact_thread.load() > 0 || !Files->CompactionList.empty())
-		{
-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		}
-	}
 	void DB::CompactLoop()
 	{
 		while (true)
@@ -216,65 +104,22 @@ namespace BACH
 				lock.unlock();
 				VersionEdit* edit;
 				time_t time = 0;
-				x.file_id = Files->GetFileID(
-					x.label_id, x.target_level, x.doc_id_b);
-				idx_t type = 2;
+				x.file_id = Files->GetFileID(x.label_id, x.target_level);
 				if (x.Persistence != NULL)
 				{
-					//persistence
-					edit = Memtable->flush_shard(x.Persistence, x.file_id);
+					// Flush shard to disk (memtable 直接与 Level 0 合并，严格 Leveling)
+					edit = Memtable->flush_shard_with_level0_merge(x.Persistence, x.file_id);
 					time = x.Persistence->max_time;
 				}
 				else
 				{
-					//choose merge type
-					switch (options->MERGING_STRATEGY)
-					{
-					case Options::MergingStrategy::LEVELING:
-						type = 1;
-						break;
-					case Options::MergingStrategy::TIERING:
-						type = 2;
-						break;
-					case Options::MergingStrategy::ELASTIC:
-						type = Memtable->GetMergeType(x.label_id, x.doc_id_b, x.target_level);
-						break;
-					default:
-						type = 0;
-						break;
-					}
-					switch (type)
-					{
-					case 2:
-						break;
-					case 1:
-						std::unique_lock<std::mutex> versionlock(version_mutex);
-						if (current_version->FileIndex[x.label_id].size() <= x.target_level)
-							break;
-						auto iter = std::lower_bound(
-							current_version->FileIndex[x.label_id][x.target_level].begin(),
-							current_version->FileIndex[x.label_id][x.target_level].end(),
-							std::make_pair(x.doc_id_b + 1, 0),
-							FileCompareWithPair);
-						if (iter == current_version->FileIndex[x.label_id][x.target_level].begin())
-							break;
-						iter--;
-						if ((*iter)->doc_id_b == x.doc_id_b)
-						{
-							if ((*iter)->merging == false)
-							{
-								(*iter)->merging = true;
-								x.file_list.push_back(*iter);
-							}
-						}
-						break;
-					}
-					// 这里把提前把compaction的time设置为version的time了，ProgressVersion里面创建新的Version的
+					// SSTable compaction (严格 Leveling：两两合并)
+					// merge_file_list 和 original_file_list 已经由 GetCompaction 填充
 					x.time = current_version->epoch;
 					time = x.time;
 					edit = Files->MergeSSTable(x);
 				}
-				ProgressVersion(edit, time, x.Persistence, type == 1);
+				ProgressVersion(edit, time, x.Persistence, true);
 				delete edit;
 				working_compact_thread.fetch_add(-1, std::memory_order_relaxed);
 				ProgressReadVersion();
@@ -282,7 +127,6 @@ namespace BACH
 			else
 			{
 				Files->CompactionCV.wait_for(lock, std::chrono::milliseconds(200));
-				//ProgressReadVersion();
 			}
 		}
 	}
