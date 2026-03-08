@@ -94,16 +94,9 @@ namespace BACH
 			}
 		}
 
-		// 标记old_active为immutable
-		{
-			std::unique_lock<std::shared_mutex> active_lock(old_active->mutex);
-			if (!old_active->immutable)
-			{
-				old_active->immutable = true;
-				// 触发flush
-				create_flush_shard(old_active, collection->collection_id);
-			}
-		}
+		// 触发flush：将shard与Level 0中重叠的文件合并
+		// 注意：immutable的标记由flush_shard_with_level0_merge内部处理
+		flush_shard_with_level0_merge(old_active, collection->collection_id);
 
 		// 切换active shard
 		std::swap(collection->active_shards[0], collection->active_shards[1]);
@@ -133,132 +126,132 @@ namespace BACH
 		}
 	}
 
-	void MemoryManager::create_flush_shard(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id)
-	{
-		Compaction compaction;
-		compaction.Persistence = shard;
-		compaction.label_id = collection_id;
-		compaction.target_level = 0;
+	// void MemoryManager::create_flush_shard(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id)
+	// {
+	// 	Compaction compaction;
+	// 	compaction.Persistence = shard;
+	// 	compaction.label_id = collection_id;
+	// 	compaction.target_level = 0;
 
-		// 获取doc_id范围
-		{
-			std::shared_lock<std::shared_mutex> lock(shard->mutex);
-			if (shard->doc_id2pool_index->empty())
-			{
-				return; // 空shard，不需要flush
-			}
-			compaction.doc_id_b = shard->doc_id2pool_index->begin()->first;
-			compaction.doc_id_e = shard->doc_id2pool_index->rbegin()->first;
-			compaction.doc_count = shard->doc_id2pool_index->size();
-		}
+	// 	// // 获取doc_id范围
+	// 	// {
+	// 	// 	std::shared_lock<std::shared_mutex> lock(shard->mutex);
+	// 	// 	if (shard->doc_id2pool_index->empty())
+	// 	// 	{
+	// 	// 		return; // 空shard，不需要flush
+	// 	// 	}
+	// 	// 	compaction.doc_id_b = shard->doc_id2pool_index->begin()->first;
+	// 	// 	compaction.doc_id_e = shard->doc_id2pool_index->rbegin()->first;
+	// 	// 	compaction.doc_count = shard->doc_id2pool_index->size();
+	// 	// }
 
-		db->Files->AddCompaction(compaction);
-	}
+	// 	db->Files->AddCompaction(compaction);
+	// }
 
-	/*
-	 * Flush shard to disk (memtable -> sstable)
-	 * SSTable数据格式:
-	 *   part1: tree_structure (tree_csr, field_type, field_value_pos_in_columnar_data)
-	 *   part2: field_k_columnar_data, field_k_mask (include null mask)
-	 *   part3: (doc_id, doc_offset) list
-	 *   part4: (field_count, field_count_include_null, field_offset) list
-	 *   part5: part1, part2, part3, part4的offset + doc_count
-	 */
-	VersionEdit* MemoryManager::flush_shard(std::shared_ptr<DocumentShard> shard, idx_t file_id)
-	{
-		{
-			std::unique_lock<std::shared_mutex> lock(shard->mutex);
-			if (shard->immutable) {
-				return nullptr; // 已经被flush了
-			}
+	// /*
+	//  * Flush shard to disk (memtable -> sstable)
+	//  * SSTable数据格式:
+	//  *   part1: tree_structure (tree_csr, field_type, field_value_pos_in_columnar_data)
+	//  *   part2: field_k_columnar_data, field_k_mask (include null mask)
+	//  *   part3: (doc_id, doc_offset) list
+	//  *   part4: (field_count, field_count_include_null, field_offset) list
+	//  *   part5: part1, part2, part3, part4的offset + doc_count
+	//  */
+	// VersionEdit* MemoryManager::flush_shard(std::shared_ptr<DocumentShard> shard, idx_t file_id)
+	// {
+	// 	{
+	// 		std::unique_lock<std::shared_mutex> lock(shard->mutex);
+	// 		if (shard->immutable) {
+	// 			return nullptr; // 已经被flush了
+	// 		}
 
-			shard->immutable = true;
-		}
+	// 		shard->immutable = true;
+	// 	}
 
-		// 获取集合信息
-		auto collection = collection_manager.get_collection(shard->collection_id);
-		if (!collection) {
-			throw std::runtime_error("Collection not found: " + std::to_string(shard->collection_id));
-		}
-		if (!collection->schema) {
-			throw std::runtime_error("Collection schema not set for collection: " + std::to_string(shard->collection_id));
-		}
+	// 	// 获取集合信息
+	// 	auto collection = collection_manager.get_collection(shard->collection_id);
+	// 	if (!collection) {
+	// 		throw std::runtime_error("Collection not found: " + std::to_string(shard->collection_id));
+	// 	}
+	// 	if (!collection->schema) {
+	// 		throw std::runtime_error("Collection schema not set for collection: " + std::to_string(shard->collection_id));
+	// 	}
 
-		// 检查shard是否为空
-		{
-			std::shared_lock<std::shared_mutex> lock(shard->mutex);
-			if (shard->doc_id2pool_index->empty()) {
-				return nullptr; // 空shard，不需要flush
-			}
-		}
+	// 	// 检查shard是否为空
+	// 	{
+	// 		std::shared_lock<std::shared_mutex> lock(shard->mutex);
+	// 		if (shard->doc_id2pool_index->empty()) {
+	// 			return nullptr; // 空shard，不需要flush
+	// 		}
+	// 	}
 
-		// 创建FileMetaData
-		doc_id_t min_doc_id, max_doc_id;
-		{
-			std::shared_lock<std::shared_mutex> lock(shard->mutex);
-			min_doc_id = shard->doc_id2pool_index->begin()->first;
-			max_doc_id = shard->doc_id2pool_index->rbegin()->first;
-		}
+	// 	// 创建FileMetaData
+	// 	doc_id_t min_doc_id, max_doc_id;
+	// 	{
+	// 		std::shared_lock<std::shared_mutex> lock(shard->mutex);
+	// 		min_doc_id = shard->doc_id2pool_index->begin()->first;
+	// 		max_doc_id = shard->doc_id2pool_index->rbegin()->first;
+	// 	}
 
-		auto temp_file_metadata = new FileMetaData(shard->collection_id, 0, min_doc_id, file_id);
-		std::string file_path = db->options->STORAGE_DIR + "/" + temp_file_metadata->file_name;
+	// 	auto temp_file_metadata = new FileMetaData(shard->collection_id, 0, min_doc_id, file_id);
+	// 	std::string file_path = db->options->STORAGE_DIR + "/" + temp_file_metadata->file_name;
 
-		auto schema = collection->schema;
+	// 	auto schema = collection->schema;
 
-		// 创建文件写入器
-		auto file_writer = std::make_shared<FileWriter>(file_path);
+	// 	// 创建文件写入器
+	// 	auto file_writer = std::make_shared<FileWriter>(file_path);
 
-		// 创建DocumentSSTableBuilder
-		DocumentSSTableBuilder builder(file_writer, db->options);
+	// 	// 创建DocumentSSTableBuilder
+	// 	DocumentSSTableBuilder builder(file_writer, db->options);
 
-		// 设置集合schema
-		builder.setSchema(schema);
+	// 	// 设置集合schema
+	// 	builder.setSchema(schema);
 
-		// 设置文档ID范围
-		builder.SetDocIdRange(min_doc_id, max_doc_id);
+	// 	// 设置文档ID范围
+	// 	builder.SetDocIdRange(min_doc_id, max_doc_id);
 
-		// 逐个添加文档
-		{
-			std::shared_lock<std::shared_mutex> lock(shard->mutex);
-			for (auto& doc_pair : *shard->doc_id2pool_index) {
-				doc_id_t doc_id = doc_pair.first;
-				idx_t pool_idx = doc_pair.second;
-				DocumentEntry& entry = shard->doc_pool[pool_idx];
+	// 	// 逐个添加文档
+	// 	{
+	// 		std::shared_lock<std::shared_mutex> lock(shard->mutex);
+	// 		for (auto& doc_pair : *shard->doc_id2pool_index) {
+	// 			doc_id_t doc_id = doc_pair.first;
+	// 			idx_t pool_idx = doc_pair.second;
+	// 			DocumentEntry& entry = shard->doc_pool[pool_idx];
 
-				// 对json_tree进行排序
-				entry.sort_json_tree();
+	// 			// 对json_tree进行排序
+	// 			entry.sort_json_tree();
 
-				builder.AddDocument(entry);
-			}
-		}
+	// 			builder.AddDocument(entry);
+	// 		}
+	// 	}
 
-		// 构建并写入SSTable
-		builder.buildAndWriteRows();
+	// 	// 构建并写入SSTable
+	// 	builder.buildAndWriteRows();
 
-		// 设置文件元数据
-		temp_file_metadata->filter = builder.GetSSTableDocBitmap();
-		temp_file_metadata->file_size = file_writer->file_size();
-		temp_file_metadata->doc_count = shard->doc_id2pool_index->size();
-		temp_file_metadata->doc_id_e = max_doc_id;
+	// 	// 设置文件元数据
+	// 	temp_file_metadata->filter = builder.GetSSTableDocBitmap();
+	// 	temp_file_metadata->file_size = file_writer->file_size();
+	// 	temp_file_metadata->doc_count = shard->doc_id2pool_index->size();
+	// 	temp_file_metadata->doc_id_e = max_doc_id;
 
-		// 创建VersionEdit
-		VersionEdit* edit = new VersionEdit();
-		edit->EditFileList.push_back(std::move(*temp_file_metadata));
+	// 	// 创建VersionEdit
+	// 	VersionEdit* edit = new VersionEdit();
+	// 	edit->EditFileList.push_back(std::move(*temp_file_metadata));
 
-		// 减少内存使用量
-		total_memory_usage -= shard->memory_usage;
+	// 	// 减少内存使用量
+	// 	total_memory_usage -= shard->memory_usage;
 
-		return edit;
-	}
+	// 	return edit;
+	// }
 
 	// Level 0 有多个互相不重叠的 SSTable ：Memtable 落盘时直接与 Level 0 中与Memtable范围重叠的 SSTable 合并
-	VersionEdit* MemoryManager::flush_shard_with_level0_merge(std::shared_ptr<DocumentShard> shard, idx_t file_id)
+	void MemoryManager::flush_shard_with_level0_merge(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id)
 	{
 		// 标记为不可变
 		{
 			std::unique_lock<std::shared_mutex> lock(shard->mutex);
 			if (shard->immutable) {
-				return nullptr; // 已经被flush了
+				return; // 已经被flush了
 			}
 			shard->immutable = true;
 		}
@@ -277,20 +270,31 @@ namespace BACH
 			std::shared_lock<std::shared_mutex> lock(shard->mutex);
 			if (shard->doc_id2pool_index->empty()) {
 				total_memory_usage -= shard->memory_usage;
-				return nullptr; // 空shard，不需要flush
+				return; // 空shard，不需要flush
 			}
 		}
 
-		// 获取 Memtable 的 doc_id 范围
-		doc_id_t min_doc_id, max_doc_id;
+		// 创建Compaction对象并填充
+		Compaction compaction;
+		compaction.Persistence = shard;
+		compaction.label_id = shard->collection_id;
+		compaction.target_level = 0;
+
+		// 获取 Shard 的 doc_id 范围和文档数量
 		{
 			std::shared_lock<std::shared_mutex> lock(shard->mutex);
-			min_doc_id = shard->doc_id2pool_index->begin()->first;
-			max_doc_id = shard->doc_id2pool_index->rbegin()->first;
+			if (shard->doc_id2pool_index->empty()) {
+				total_memory_usage -= shard->memory_usage;
+				return;
+			}
+			compaction.doc_id_b = shard->doc_id2pool_index->begin()->first;
+			compaction.doc_id_e = shard->doc_id2pool_index->rbegin()->first;
+			compaction.doc_count = shard->doc_id2pool_index->size();
 		}
 
-		// 查找 Level 0 中与 Memtable 范围重叠的 SSTable
-		FileMetaData* overlapping_file = nullptr;
+		compaction.time = shard->max_time;
+
+		// 查找 Level 0 中与 Shard 范围重叠的所有 SSTable
 		{
 			std::unique_lock<std::mutex> versionlock(db->version_mutex);
 			auto& current_version = db->current_version;
@@ -300,39 +304,20 @@ namespace BACH
 			{
 				auto& level0_files = current_version->FileIndex[shard->collection_id][0];
 
-				// 使用 lower_bound 查找可能重叠的文件
-				auto iter = std::lower_bound(level0_files.begin(), level0_files.end(),
-					std::make_pair(min_doc_id, (idx_t)0), FileCompareWithPair);
-
-				// 检查 iter 前面的文件（可能包含 min_doc_id）
-				if (iter != level0_files.begin()) {
-					auto prev_iter = iter - 1;
-					if ((*prev_iter)->doc_id_e >= min_doc_id && !(*prev_iter)->merging) {
-						overlapping_file = *prev_iter;
+				// 遍历所有 Level 0 文件，找出所有与 Shard 范围重叠的文件
+				for (auto& file : level0_files) {
+					// 检查是否重叠：[file->doc_id_b, file->doc_id_e] 与 [compaction.doc_id_b, compaction.doc_id_e] 有交集
+					// 且文件未被标记为 merging
+					if (!file->merging &&
+					    file->doc_id_b <= compaction.doc_id_e && file->doc_id_e >= compaction.doc_id_b) {
+						file->merging = true;
+						compaction.original_file_list.push_back(file);
 					}
-				}
-
-				// 检查 iter 指向的文件（可能从 min_doc_id 开始）
-				if (!overlapping_file && iter != level0_files.end()) {
-					if ((*iter)->doc_id_b <= max_doc_id && !(*iter)->merging) {
-						overlapping_file = *iter;
-					}
-				}
-
-				// 如果找到重叠文件，标记为 merging
-				if (overlapping_file) {
-					overlapping_file->merging = true;
 				}
 			}
 		}
 
-		// 调用 FileManager 的合并逻辑
-		VersionEdit* edit = db->Files->MergeMemtableWithLevel0(
-			shard, overlapping_file, shard->collection_id, file_id, shard->max_time);
-
-		// 减少内存使用量
-		total_memory_usage -= shard->memory_usage;
-
-		return edit;
+		// 将Compaction添加到队列，由CompactLoop异步处理
+		db->Files->AddCompaction(compaction);
 	}
 }

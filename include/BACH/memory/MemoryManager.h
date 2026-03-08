@@ -10,6 +10,7 @@
 #include "BACH/utils/types.h"
 #include "BACH/file/FileWriter.h"
 #include "DocumentCollectionManager.h"
+#include "BACH/sstable/Compaction.h"
 
 namespace BACH
 {
@@ -37,7 +38,7 @@ namespace BACH
 		void check_memory_pressure();
 		void create_flush_shard(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id);
 		VersionEdit* flush_shard(std::shared_ptr<DocumentShard> shard, idx_t file_id);
-		VersionEdit* flush_shard_with_level0_merge(std::shared_ptr<DocumentShard> shard, idx_t file_id);
+		void flush_shard_with_level0_merge(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id);
 
 		// 切换active shard（双缓冲机制）
 		void switch_active_shard(std::shared_ptr<DocumentCollection> collection);

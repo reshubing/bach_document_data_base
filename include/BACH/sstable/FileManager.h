@@ -17,6 +17,10 @@
 
 namespace BACH
 {
+	// 前向声明
+	class DocumentShard;
+	struct DocumentEntry;
+
 	// FieldValue 类型定义（支持多种字段类型）
 	using FieldValue = std::variant<
 		int32_t,         // FieldType::INT32
@@ -27,6 +31,83 @@ namespace BACH
 		std::string      // FieldType::STRING, ARRAY, BINARY
 	>;
 	class DB;
+
+	// ==================== ShardParser 适配器 ====================
+	// 将DocumentEntry适配为类似DocumentSSTableParser的接口
+	// 用于在归并时让Shard参与树归并
+	class ShardParser
+	{
+	private:
+		DocumentEntry* entry;
+		std::shared_ptr<CollectionSchema> schema;
+		size_t tree_index = 0;
+
+		// 树结构遍历状态
+		struct TreeNodeState {
+			size_t child_count;
+			size_t current_child = 0;
+		};
+		std::vector<TreeNodeState> tree_stack;
+
+	public:
+		ShardParser(DocumentEntry* e, std::shared_ptr<CollectionSchema> s)
+			: entry(e), schema(s) {}
+
+		// 基本接口
+		bool getNextDocMsg() { return entry != nullptr; }
+		doc_id_t getNowDocId() { return entry ? entry->doc_id : 0; }
+
+		// 树结构接口
+		void getNextDocTreeStructure() {
+			tree_index = 0;
+			tree_stack.clear();
+		}
+
+		// 获取当前节点的子节点数量
+		size_t getCurrentChildCount() const {
+			if (tree_index >= entry->json_tree.size()) return 0;
+			return entry->json_tree[tree_index].size();
+		}
+
+		// 获取当前节点的field_id
+		field_type_t getCurrentFieldId() const {
+			if (tree_index >= entry->json_field_pool.size()) return 0;
+			return entry->json_field_pool[tree_index].field_type_index;
+		}
+
+		// 移动树索引
+		void incrementTreeIndex() { tree_index++; }
+		size_t getTreeIndex() const { return tree_index; }
+		void setTreeIndex(size_t idx) { tree_index = idx; }
+
+		// 判断字段是否为null
+		bool getNextValueIsNull(field_type_t field_id) {
+			if (!entry || tree_index >= entry->json_field_pool.size()) return true;
+			auto& point = entry->json_field_pool[tree_index];
+			return point.begin == point.end;
+		}
+
+		// 获取字段值（返回字符串形式）
+		template<typename T>
+		std::pair<bool, std::string> getNextFieldValue(field_type_t field_id, time_t time) {
+			if (!entry || tree_index >= entry->json_field_pool.size()) {
+				return std::make_pair(false, std::string());
+			}
+
+			auto& point = entry->json_field_pool[tree_index];
+			std::string value = entry->content.substr(point.begin, point.end - point.begin);
+
+			// 检查删除标记
+			bool not_deleted = (entry->timestamp <= time);
+			return std::make_pair(not_deleted, value);
+		}
+
+		// 公共成员（与DocumentSSTableParser兼容）
+		std::vector<tree_structure_t> now_doc_tree_structure;  // 适配后的树结构
+		std::vector<std::pair<field_type_t, field_value_pos_in_columnar_data_t>> now_doc_metadata;
+		size_t now_doc_tree_structure_index = 0;
+	};
+
 	class FileManager
 	{
 	public:
@@ -38,34 +119,9 @@ namespace BACH
 
 		void AddCompaction(Compaction& compaction);
 		VersionEdit* MergeSSTable(Compaction& compaction);
-		VersionEdit* MergeMemtableWithLevel0(
-			std::shared_ptr<DocumentShard> shard,
-			FileMetaData* level0_file,
-			collection_id_t collection_id,
-			idx_t file_id,
-			time_t time);
+		VersionEdit* MergeMemtableWithLevel0(Compaction& compaction);
 		idx_t GetFileID(
 			collection_id_t collection_id, idx_t level);
-
-	private:
-		// 辅助方法：合并两个文件列表（两两合并逻辑）
-		VersionEdit* MergeTwoFileLists(
-			const std::vector<FileMetaData*>& merge_files,
-			const std::vector<FileMetaData*>& original_files,
-			const Compaction& compaction);
-
-		// 辅助方法：合并两个 SSTable parser 的数据并写入 builder
-		void MergeTwoParsersAndWrite(
-			DocumentSSTableParser& parser1,
-			DocumentSSTableParser& parser2,
-			idx_t file_id1,
-			idx_t file_id2,
-			DocumentSSTableBuilder* builder,
-			time_t compaction_time,
-			doc_id_t& min_doc_id,
-			doc_id_t& max_doc_id,
-			size_t& doc_count,
-			size_t& estimated_size);
 
 	private:
 		// FieldValue 辅助函数

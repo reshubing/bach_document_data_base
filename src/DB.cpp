@@ -104,17 +104,17 @@ namespace BACH
 				lock.unlock();
 				VersionEdit* edit;
 				time_t time = 0;
-				x.file_id = Files->GetFileID(x.label_id, x.target_level);
 				if (x.Persistence != NULL)
 				{
 					// Flush shard to disk (memtable 直接与 Level 0 合并，严格 Leveling)
-					edit = Memtable->flush_shard_with_level0_merge(x.Persistence, x.file_id);
+					edit = Files->MergeMemtableWithLevel0(x);
 					time = x.Persistence->max_time;
 				}
 				else
 				{
 					// SSTable compaction (严格 Leveling：两两合并)
 					// merge_file_list 和 original_file_list 已经由 GetCompaction 填充
+					x.file_id = Files->GetFileID(x.label_id, x.target_level);
 					x.time = current_version->epoch;
 					time = x.time;
 					edit = Files->MergeSSTable(x);
