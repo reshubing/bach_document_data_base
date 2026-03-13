@@ -30,10 +30,10 @@ namespace BACH
 		std::shared_ptr<DocumentCollection> GetCollectionByCollectionName(const std::string& collection_name);
 		std::vector<std::shared_ptr<DocumentCollection>> GetAllCollections();
 		void ProgressVersion(VersionEdit* edit, time_t time,
-			std::shared_ptr<SizeEntry> size = NULL, bool force_level = false);
+			std::shared_ptr<DocumentShard> shard = NULL, bool force_level = false);
 
 		std::shared_ptr<Options> options;
-		std::unique_ptr<DocumentCollectionManager> DocumentCollectionManager;
+		std::unique_ptr<class DocumentCollectionManager> collection_manager;
 		std::unique_ptr<MemoryManager> Memtable;
 		std::unique_ptr<FileManager> Files;
 		std::unique_ptr<FileReaderCache> ReaderCaches;
@@ -54,5 +54,7 @@ namespace BACH
 		Version* get_read_version();
 		
 		friend class Transaction;
+	friend class FileManager;
+	friend class MemoryManager;
 	};
 }

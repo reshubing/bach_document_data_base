@@ -11,9 +11,9 @@ namespace BACH
 	// 文档数据库类型定义
 	using doc_id_t = uint64_t;           // 文档ID
 	using collection_id_t = uint16_t;    // 集合labelID
+	using label_t = collection_id_t;     // label/collection ID (alias for clarity)
 	using document_t = std::string;      // 文档内容(JSON字符串)
 	using shard_id_t = uint32_t;         // 分片ID
-	using label_t = uint16_t;            // 标签ID（兼容旧代码）
 
 	// 主键值类型（复合主键使用|分隔的字符串形式）
 	using PrimaryKeyValue = std::string;

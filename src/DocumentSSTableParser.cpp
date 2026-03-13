@@ -5,10 +5,10 @@
 
 namespace BACH
 {
-	DocumentSSTableParser::DocumentSSTableParser(std::shared_ptr<FileReader> fileReader, std::shared_ptr<Options> options, std::shared_ptr<CollectionSchema> schema) :
+	DocumentSSTableParser::DocumentSSTableParser(FileReader* fileReader, std::shared_ptr<Options> options, std::shared_ptr<CollectionSchema> schema) :
 		reader(fileReader),
 		options(options),
-		schema(schema),
+		document_schema(schema),
 		doc_id_begin(0),
 		doc_id_end(0),
 		doc_count(0),
@@ -25,7 +25,7 @@ namespace BACH
 	{
 		// 读取文件末尾的偏移量信息
 		// DocumentSSTableBuilder 在文件末尾写入各行的偏移量以及
-		size_t field_num_in_doc_schema = schema->fields.size();
+		size_t field_num_in_doc_schema = document_schema->fields.size();
 		
 		// 初始化字段缓冲区
 		field_data_read_buffers.resize(field_num_in_doc_schema);
@@ -114,7 +114,7 @@ namespace BACH
 	// 	for (size_t i = 1; i < len; ++i) {
 	// 		TreePointEntry json_tree_point_entry;
 	// 		json_tree_point_entry.field_type_index = field_type_list[i];
-	// 		FieldType field_type = schema->fields[field_type_list[i]].type;
+	// 		FieldType field_type = document_schema->fields[field_type_list[i]].type;
 	// 		if (tree_structure_list[i] == 0) {
 	// 			json_tree_point_entry.begin = json_content.size();
 	// 			switch (field_type) {
@@ -224,7 +224,7 @@ namespace BACH
 		return true;
 	}
 
-	void DocumentSSTableParser::getNextNullMask(field_type_t field_id)
+	bool DocumentSSTableParser::getNextNullMask(field_type_t field_id)
 	{
 		if (field_offset_now_pos[field_id] >= field_type_count[field_id]) {
 			return false;
@@ -233,7 +233,7 @@ namespace BACH
 			ReadFieldNullMaskBuffer(field_id);
 		}
 
-		field_null_mask_now_value[field_id] = util::GetDecodeFixed<uint64_t>(field_null_mask_read_buffer.data() + field_null_mask_buffer_pos[field_id]);
+		field_null_mask_now_value[field_id] = util::GetDecodeFixed<uint64_t>(field_null_mask_read_buffers[field_id].data() + field_null_mask_buffer_pos[field_id]);
 		field_null_mask_buffer_pos[field_id] += sizeof(uint64_t);
 		field_null_mask_now_pos[field_id]++;
 
@@ -243,9 +243,9 @@ namespace BACH
 	bool DocumentSSTableParser::getNextValueIsNull(field_type_t field_id)
 	{
 		bool flag = true;
-		if (field_null_mask_cnt == 0) {
+		if (field_null_mask_cnt[field_id] == 0) {
 			getNextNullMask(field_id);
-		} 
+		}
 
 		if (field_null_mask_now_value[field_id] & (1 << (63 - field_null_mask_cnt[field_id]))) {
 			flag = false;
@@ -263,7 +263,7 @@ namespace BACH
 	std::pair<bool, T> DocumentSSTableParser::getNextFieldValue(field_type_t field_id, time_t time)
 	{
 		// 检查字段索引是否有效
-		if (field_id >= schema->fields.size()) {
+		if (field_id >= document_schema->fields.size()) {
 			if constexpr (std::is_same_v<T, std::string>) {
 				return std::make_pair(false, "");
 			} else {
@@ -271,7 +271,7 @@ namespace BACH
 			}
 		}
 
-		FieldType field_type = schema->fields[field_id].type;
+		FieldType field_type = document_schema->fields[field_id].type;
 
 		// 检查当前字段遍历的位置是否超过字段数据个数
 		if (field_offset_now_pos[field_id] >= field_type_count[field_id]) {
@@ -322,11 +322,11 @@ namespace BACH
 	std::pair<bool, T> DocumentSSTableParser::getSpecialPositionFieldValue(field_type_t field_id, field_value_pos_in_columnar_data_t pos, time_t time)
 	{
 		// 检查字段索引是否有效
-		if (field_id >= schema->fields.size()) {
+		if (field_id >= document_schema->fields.size()) {
 			return std::make_pair(false, T{});
 		}
 
-		FieldType field_type = schema->fields[field_id].type;
+		FieldType field_type = document_schema->fields[field_id].type;
 		
 		switch (field_type) {
 			case FieldType::STRING:
@@ -420,7 +420,6 @@ namespace BACH
 			field_start_offset += field_type_offset_list[field_id - 1];
 		}
 
-		size_t read
 		// 读取offset表
 		if (sizeof(sstable_offset_t) * (field_value_pos_in_columnar_data - field_offset_now_pos[field_id] + 1) > field_offset_buffer_len[field_id]) {
 			ReadSpecialPositionFieldOffsetBuffer(field_id, field_value_pos_in_columnar_data == 0 ? 0 : field_value_pos_in_columnar_data - 1);
@@ -563,17 +562,17 @@ namespace BACH
 			field_start_offset += field_type_offset_list[field_id - 1];
 		}
 
-		size_t read_size = std::min(options->READ_BUFFER_SIZE / sizeof(uint64_t), ((size_t)field_type_include_null_count[field_id] + 63) / 64  - field_mask_now_posfield_mask_now_pos[field_id]) * sizeof(uint64_t);
+		size_t read_size = std::min(options->READ_BUFFER_SIZE / sizeof(uint64_t), ((size_t)field_type_include_null_count[field_id] + 63) / 64  - field_mask_now_pos[field_id]) * sizeof(uint64_t);
 		field_null_mask_buffer_pos[field_id] = 0;
 		field_null_mask_buffer_len[field_id] = read_size;
-		field_null_mask_read_buffer.clear();
-		field_null_mask_read_buffer.resize(read_size);
+		field_null_mask_read_buffers[field_id].clear();
+		field_null_mask_read_buffers[field_id].resize(read_size);
 
-		bool is_variable_length_data = (schema->fields[field_id].type == FieldType::STRING) 
-			|| (schema->fields[field_id].type == FieldType::ARRAY)
-			|| (schema->fields[field_id].type == FieldType::BINARY);
+		bool is_variable_length_data = (document_schema->fields[field_id].type == FieldType::STRING)
+			|| (document_schema->fields[field_id].type == FieldType::ARRAY)
+			|| (document_schema->fields[field_id].type == FieldType::BINARY);
 		size_t read_pos = field_start_offset + field_data_len[field_id] + (is_variable_length_data ? (size_t)field_type_count[field_id] * sizeof(sstable_offset_t) : 0) + field_null_mask_now_pos[field_id];
-		if (!reader->fread(field_null_mask_read_buffer.data(), read_size, read_pos))
+		if (!reader->fread(field_null_mask_read_buffers[field_id].data(), read_size, read_pos))
 		{
 			std::cout << "read fail field mask buffer" << std::endl;
 			exit(-1);
@@ -607,7 +606,7 @@ namespace BACH
 
 		// 计算总掩码大小(null掩码和对每层掩码的大小总和)
 		size_t null_mask_size = ((size_t)field_type_include_null_count[field_id] + 63) / 64 * sizeof(uint64_t);
-		size_t mask_size = null_mask_size + ((size_t)field_type_include_null_count[field_id] * (schema->high[field_id] - 1) + 63) / 64 * sizeof(uint64_t);
+		size_t mask_size = null_mask_size + ((size_t)field_type_include_null_count[field_id] * (document_schema->high[field_id] - 1) + 63) / 64 * sizeof(uint64_t);
 
 		// 计算剩余数据大小（定长字段没有offset表）
 		size_t remaining_data_size = field_type_offset_list[field_id] - ((field_id > 0) ? field_type_offset_list[field_id - 1] : 0) - field_data_now_pos[field_id] - mask_size;
@@ -637,7 +636,7 @@ namespace BACH
 
 		// 计算总掩码大小(null掩码和对每层掩码的大小总和)
 		size_t null_mask_size = ((size_t)field_type_include_null_count[field_id] + 63) / 64 * sizeof(uint64_t);
-		size_t mask_size = null_mask_size + ((size_t)field_type_include_null_count[field_id] * (schema->high[field_id] - 1) + 63) / 64 * sizeof(uint64_t);
+		size_t mask_size = null_mask_size + ((size_t)field_type_include_null_count[field_id] * (document_schema->high[field_id] - 1) + 63) / 64 * sizeof(uint64_t);
 
 		// 计算剩余数据大小（定长字段没有offset表）
 		size_t remaining_data_size = field_type_offset_list[field_id] - ((field_id > 0) ? field_type_offset_list[field_id - 1] : 0) - read_begin_pos - mask_size;
@@ -662,7 +661,7 @@ namespace BACH
 	{
 		// 计算总掩码大小(null掩码和对每层掩码的大小总和)
 		size_t null_mask_size = ((size_t)field_type_include_null_count[field_id] + 63) / 64 * sizeof(uint64_t);
-		size_t mask_size = null_mask_size + ((size_t)field_type_include_null_count[field_id] * (schema->high[field_id] - 1) + 63) / 64 * sizeof(uint64_t);
+		size_t mask_size = null_mask_size + ((size_t)field_type_include_null_count[field_id] * (document_schema->high[field_id] - 1) + 63) / 64 * sizeof(uint64_t);
 
 		size_t read_size = std::min(options->READ_BUFFER_SIZE, field_type_offset_list[field_id] - ((field_id > 0) ? field_type_offset_list[field_id - 1] : 0) - (size_t)field_type_count[field_id] * sizeof(sstable_offset_t) - field_data_now_pos[field_id] - mask_size);
 
@@ -684,7 +683,7 @@ namespace BACH
 	{
 		// 计算总掩码大小(null掩码和对每层掩码的大小总和)
 		size_t null_mask_size = ((size_t)field_type_include_null_count[field_id] + 63) / 64 * sizeof(uint64_t);
-		size_t mask_size = null_mask_size + ((size_t)field_type_include_null_count[field_id] * (schema->high[field_id] - 1) + 63) / 64 * sizeof(uint64_t);
+		size_t mask_size = null_mask_size + ((size_t)field_type_include_null_count[field_id] * (document_schema->high[field_id] - 1) + 63) / 64 * sizeof(uint64_t);
 
 		size_t read_size = std::min(options->READ_BUFFER_SIZE, field_type_offset_list[field_id] - ((field_id > 0) ? field_type_offset_list[field_id - 1] : 0) - (size_t)field_type_count[field_id] * sizeof(sstable_offset_t) - read_begin_pos - mask_size);
 
@@ -805,9 +804,9 @@ namespace BACH
 
 	// 获得field_id属性的所有null掩码，掩码存放在bitmap中，不需要对bitmap进行初始化，因为函数内会重新resize
 	void DocumentSSTableParser::get_all_null_mask_for_field_id(field_type_t field_id, std::vector<uint64_t>& bitmap) {
-		bool is_variable_length_data = (schema->fields[field_id].type == FieldType::STRING) 
-			|| (schema->fields[field_id].type == FieldType::ARRAY)
-			|| (schema->fields[field_id].type == FieldType::BINARY);
+		bool is_variable_length_data = (document_schema->fields[field_id].type == FieldType::STRING) 
+			|| (document_schema->fields[field_id].type == FieldType::ARRAY)
+			|| (document_schema->fields[field_id].type == FieldType::BINARY);
 		size_t read_pos = columnar_data_offset  // 列存数据的offset
 			+ (field_id == 0 ? 0 : field_type_offset_list[field_id - 1]) // 字段0的列存数据+字段1的列存数据+...+字段field-1的列存数据
 			+ field_data_len[field_id] + (is_variable_length_data ? (size_t)field_type_count[field_id] * sizeof(sstable_offset_t) : 0);// 字段x的列存数据长度+字段x的offset表长度(如果是定长字段则为0，因为无offset)
@@ -837,9 +836,9 @@ namespace BACH
 
 	// 获得field_id属性的对第k层的mask掩码(k从1开始，也就是最顶层doc层是1)，掩码存放在bitmap中，不需要对bitmap进行初始化，因为函数内会重新resize
 	void DocumentSSTableParser::get_kth_mask_for_field_id(field_type_t field_id, std::vector<uint64_t>& bitmap, size_t k) {
-		bool is_variable_length_data = (schema->fields[field_id].type == FieldType::STRING) 
-			|| (schema->fields[field_id].type == FieldType::ARRAY)
-			|| (schema->fields[field_id].type == FieldType::BINARY);
+		bool is_variable_length_data = (document_schema->fields[field_id].type == FieldType::STRING) 
+			|| (document_schema->fields[field_id].type == FieldType::ARRAY)
+			|| (document_schema->fields[field_id].type == FieldType::BINARY);
 		size_t mask_start_pos = ((k - 1) * (size_t)field_type_include_null_count[field_id]) / 64;
 		size_t mask_end_pos = (k * (size_t)field_type_include_null_count[field_id] - 1) / 64;
 		size_t read_pos = columnar_data_offset  // 列存数据的offset
@@ -855,7 +854,7 @@ namespace BACH
 			exit(-1);
 		}
 		size_t bitmap_len = ((size_t)field_type_include_null_count[field_id] + 63) / 64;
-		std::vector<uint64_t> bitmap.resize(bitmap_len, 0);
+		bitmap.resize(bitmap_len, 0);
 		// off 是读取的第0个块，从最低位到off位是有效位，其他的都无效该扔掉
 		size_t off = 64 - (((k - 1) * (size_t)field_type_include_null_count[field_id]) % 64);
 		// zero_off 代表的是bitmap右对齐，第0个块的0填充量
@@ -889,7 +888,7 @@ namespace BACH
 
 	// 现在把x到y的过滤抽象成一个x先到lca的过滤，然后lca进行同步，然后再进行y到lca的过滤，这个函数是x到lca的过滤
 	template<typename T>
-	std::vector<uint64_t> DocumentSSTableParser::filter_columnar_data_by_bitmap_from_x_to_lca(field_type_t field_type_id_x, field_type_t field_id_lca, std::vector<uint64_t>& bitmap_x, ValueFilter<T>& value_filter, time_t time) {
+	std::vector<uint64_t> DocumentSSTableParser::filter_columnar_data_by_bitmap_from_x_to_lca(field_type_t field_id_x, field_type_t field_id_lca, std::vector<uint64_t>& bitmap_x, ValueFilter<T>& value_filter, time_t time) {
 			// 初始的bitmap是x的bitmap，不包括null，此时bitmap长度为x属性列存的个数（不包含null）
 			//        |
 			//        | 经过x属性的null掩码的到包含null的bitmap
@@ -911,7 +910,7 @@ namespace BACH
 		util::bitmap_pdep(bitmap_x, bitmap_x_include_null, bitmap_x_include_null);
 
 		// 读取x字段的对lca层的mask掩码
-		size_t lca_high = schema->high[field_id_lca];
+		size_t lca_high = document_schema->high[field_id_lca];
 		std::vector<uint64_t> bitmap_mask_low;
 		get_kth_mask_for_field_id(field_id_x, bitmap_mask_low, lca_high);
 		// 根据bitmap_mask_low(ml)生成bitmap_mask_high(mh)
@@ -935,8 +934,7 @@ namespace BACH
 	}
 
 	// 现在把x到y的过滤抽象成一个x先到lca的过滤，然后lca进行同步，然后再进行y到lca的过滤，这个函数是lca到y的过滤
-	template<typename T>
-	std::vector<uint64_t> DocumentSSTableParser::filter_columnar_data_by_bitmap_from_lca_to_y(field_type_t field_id_lca, field_type_t field_id_y, std::vector<uint64_t>& bitmap_lca) {   |
+	std::vector<uint64_t> DocumentSSTableParser::filter_columnar_data_by_bitmap_from_lca_to_y(field_type_t field_id_lca, field_type_t field_id_y, std::vector<uint64_t>& bitmap_lca) {
 			// bitmap_lca_include_null，此时bitmap长度为lca属性中null掩码的长度(也和掩码长度一致)
 			//        |
 			//        | 经过y属性到包含lca的mask的bitmap
@@ -945,7 +943,7 @@ namespace BACH
 
 
 		// 读取y字段的对lca层的mask掩码
-		size_t lca_high = schema->high[field_id_lca];
+		size_t lca_high = document_schema->high[field_id_lca];
 		std::vector<uint64_t> bitmap_mask_low;
 		get_kth_mask_for_field_id(field_id_y, bitmap_mask_low, lca_high);
 

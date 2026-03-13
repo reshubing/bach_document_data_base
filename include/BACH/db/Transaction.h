@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DB.h"
-#include "BACH/sstable/SSTableParser.h"
+#include "BACH/sstable/DocumentSSTableParser.h"
 #include "BACH/utils/types.h"
 #include <vector>
 #include <map>
@@ -9,6 +9,8 @@
 
 namespace BACH
 {
+	// Type alias for compatibility
+	using Collection = DocumentCollection;
 	// 查询条件定义
 	template<typename T>
 	struct QueryCondition {
@@ -107,7 +109,7 @@ namespace BACH
 		doc_id_t AddDocument(collection_id_t collection_id, document_t document);
 		void UpdateDocument(collection_id_t collection_id, document_t document, int update_type);
 		void DeleteDocument(collection_id_t collection_id, doc_id_t doc_id);
-		std::shared_ptr<DocumentEntry> GetDocument(Collection* collection, doc_id_t doc_id, time_t timestamp = read_epoch);
+		std::shared_ptr<DocumentEntry> GetDocument(Collection* collection, doc_id_t doc_id, time_t timestamp = 0);
 		size_t GetDocumentCount(collection_id_t collection_id);
 
 		// 查询接口：执行多级过滤查询
@@ -129,13 +131,12 @@ namespace BACH
 		std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> filter_from_x_to_y(Collection* collection, field_type_t field_id_x, field_type_t field_id_y,
 			const ValueFilter<T>& filter_x, std::vector<DiskXYResult>& disk_x_results, MemoryXYNodeInfo& memory_xy_node_info, time_t read_epoch);
 
-		void sync_multi_layer_doc_ids(field_type_t lca_field_id, MemoryLcaNodeInfo& memory_lca_node_info,
+		void sync_multi_layer_doc_ids(Collection* collection, field_type_t lca_field_id, MemoryLcaNodeInfo& memory_lca_node_info,
 			std::vector<DiskLcaResult>& disk_results, time_t read_epoch);
 
 		template<typename T>
-		std::shared_ptr<MemoryLcaNodeInfo> get_memory_lca_node_info_from_memory_xy_node_info(Collection* collection, MemoryXYNodeInfo& memory_xy_node_info, field_type_t field_id_xy, field_type_t field_id_lca, std::vector<uint64_t>& bitmap_x, ValueFilter<T>& value_filter, time_t time);
+		std::shared_ptr<MemoryLcaNodeInfo> get_memory_lca_node_info_from_memory_xy_node_info(Collection* collection, MemoryXYNodeInfo& memory_xy_node_info, field_type_t field_id_xy, field_type_t field_id_lca, ValueFilter<T>& value_filter, time_t time);
 
-		template<typename T>
 		std::shared_ptr<MemoryXYNodeInfo> get_memory_xy_node_info_from_memory_lca_node_info(Collection* collection, MemoryLcaNodeInfo& memory_lca_node_info, field_type_t field_id_xy, field_type_t field_id_lca);
 
 		template<typename T>

@@ -66,6 +66,7 @@ namespace BACH
 		uint64_t getCurrentFileOffset();
 		std::string buildTreeStructureRow();
 		std::string buildColumnarDataRow();
+		std::string buildColumnarDataOffsetListRow();
 		void writeDocIdLists();
 		void writeRow(const std::string& row_data);
 		void writeOffsetsAtEnd();
@@ -75,13 +76,18 @@ namespace BACH
 		void writeSingelFieldValue(field_type_t field_id, const std::string& value);
 		void writeVariableLengthDataOffsetList(field_type_t field_id, const std::vector<sstable_offset_t>& offset_list);
 		void writeNullMaskList(field_type_t field_id, const std::vector<bool>& null_mask);
-		void writeMaskList(field_type_t field_id, const std::vector<uint8_t>& mask_list);
+		void writeMaskList(field_type_t field_id, std::vector<uint8_t>& mask_list);
 
 		// CSR数据管理
 		void serializeCurrentCSRData();
 
 		// 获取doc_id的bitmap
 		sul::dynamic_bitset<>* GetSSTableDocBitmap();
+
+		// 用于FileManager访问的成员
+		size_t doc_count;
+		std::vector<doc_id_t> doc_id_list;
+		std::vector<doc_offset_t> doc_offset_list;
 
 
 	private:
@@ -92,7 +98,6 @@ namespace BACH
 		// 文档范围
 		doc_id_t doc_id_begin;
 		doc_id_t doc_id_end;
-		size_t doc_count;
 
 		// 各行在文件中的offset
 		// uint64_t tree_structure_offset; // csr行的索引,永远是0
@@ -120,11 +125,10 @@ namespace BACH
 		std::vector<uint16_t> prev_same_field_type_pos_in_json_pool; //用于存上一个此字段类型在json_pool中的位置
 		std::unordered_map<uint32_t, uint8_t> dp; // hashmap dp[i<<16+j] 为节点i和节点j的LCA的深度
 
-		// 用于根据doc_id找相应的csr、mask、singel_json_field_type_and_pos_in_columnar_data
-		std::vector<doc_id_t> doc_id_list;
-		std::vector<doc_offset_t> doc_offset_list; // 用于记录doc_id_list中每个doc_id在csr、singel_json_field_type_and_pos_in_columnar_data（csr、singel_json_field_type_and_pos_in_columnar_data是对齐的）中的位置，位置为[doc[i-1],doc[i])
-
 		// 记录列存数据的每类字段的offset，第i个字段的区间为[field_type_offset_list[i-1],field_type_offset_list[i])
 		std::vector<sstable_offset_t> field_type_offset_list;
+
+		// FileManager需要访问这些私有成员
+		friend class FileManager;
 	};
 }

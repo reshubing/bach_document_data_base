@@ -4,6 +4,8 @@
 #include <math.h>
 #include <memory>
 #include <string>
+#include <algorithm>
+#include <vector>
 #include "Options.h"
 #include "types.h"
 #include <immintrin.h>
@@ -228,23 +230,23 @@ namespace BACH
 		}
 
 		// res 可以和src或者dst是同一个指针,src和dst等长
-		void bitmap_or(std::vector<uint64_t>& src, std::vector<uint64_t>& dst, std::vector<uint64_t>& res) {
+		static inline void bitmap_or(std::vector<uint64_t>& src, std::vector<uint64_t>& dst, std::vector<uint64_t>& res) {
 			for (size_t i = 0; i < dst.size(); ++i) {
 				res[i] = src[i] | dst[i];
 			}
 		}
 
 		// res 可以和src或者dst是同一个指针,src和dst等长
-		void bitmap_sub(std::vector<uint64_t>& src, std::vector<uint64_t>& dst, std::vector<uint64_t>& res) {
+		static inline void bitmap_sub(std::vector<uint64_t>& src, std::vector<uint64_t>& dst, std::vector<uint64_t>& res) {
 			uint64_t borrow = 0;
 			size_t len = src.size();
 			for (int i = len - 1; i >= 0; i--) {
 				res[i] = dst[i] - (src[i] + borrow);
-				if(dst[i] >= src[i] + borrow) {	
+				if(dst[i] >= src[i] + borrow) {
 					borrow = 0;
 				}
 				else {
-					borrow = 1; 
+					borrow = 1;
 				}
 				//  std::cout<<std::bitset<64>(res[i]) << "res - ml\n";
 			}

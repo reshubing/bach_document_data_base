@@ -52,8 +52,6 @@ namespace BACH
 	}
 	Version::~Version()
 	{
-		if (size_entry != NULL)
-			size_entry->delete_entry();
 		for (auto& i : FileIndex)
 			for (auto& j : i)
 				for (auto& k : j)
@@ -128,7 +126,6 @@ namespace BACH
 			}
 		}
 
-		c->doc_id_b = min_doc_id_b;
 		c->label_id = collection_id;
 		c->target_level = level + 1;
 
@@ -168,9 +165,9 @@ namespace BACH
 		if (k == 1)
 			delete this;
 	}
-	void Version::AddSizeEntry(std::shared_ptr < SizeEntry > x)
+	void Version::AddDocumentShard(std::shared_ptr < DocumentShard > x)
 	{
-		size_entry = x;
+		document_shard = x;
 	}
 
 	VersionIterator::VersionIterator(Version* _version, collection_id_t _collection_id, doc_id_t _doc_id)
@@ -228,7 +225,7 @@ namespace BACH
 			return false;
 		return true;
 	}
-	bool FileCompareWithPair(FileMetaData* lhs, std::pair<vertex_t, idx_t> rhs)
+	bool FileCompareWithPair(FileMetaData* lhs, std::pair<doc_id_t, idx_t> rhs)
 	{
 		return lhs->doc_id_b == rhs.first ?
 			lhs->file_id < rhs.second : lhs->doc_id_b < rhs.first;

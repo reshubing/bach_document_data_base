@@ -11,6 +11,7 @@
 #include "BACH/file/FileWriter.h"
 #include "DocumentCollectionManager.h"
 #include "BACH/sstable/Compaction.h"
+#include "BACH/sstable/Version.h"
 
 namespace BACH
 {
@@ -27,7 +28,7 @@ namespace BACH
 		~MemoryManager() = default;
 
 		// 集合管理
-		collection_id_t AddCollection(const std::string& collection_name);
+		collection_id_t AddCollection(const std::string& collection_name, const CollectionSchema& collection_schema);
 
 		// 文档CRUD操作
 		doc_id_t PutDocument(collection_id_t collection_id, const document_t& document, time_t now_time);

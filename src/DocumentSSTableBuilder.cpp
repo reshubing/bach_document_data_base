@@ -23,7 +23,7 @@ namespace BACH
 		document_schema = schema;
 		field_type_count.resize(schema->fields.size(), 0);
 		field_type_include_null_count.resize(schema->fields.size(), 0);
-		field_type_include_null_bitmap.resize(schema->fields.size(), 0);
+		field_type_include_null_bitmap.resize(schema->fields.size(), std::vector<uint64_t>{});
 		document_field_data.resize(schema->fields.size());
 		mask_list.resize(schema->fields.size());
 
@@ -35,10 +35,10 @@ namespace BACH
 		doc_id_end = doc_id_end;
 	}
 
-	void DocumentSSTableBuilder::AddDocument(const DocumentEntry& entry)
+	void DocumentSSTableBuilder::AddDocument(DocumentEntry& entry)
 	{
 		// 使用schema信息初始化字段数据列表
-		if (!current_schema) {
+		if (!document_schema) {
 			throw std::runtime_error("Schema not set for DocumentSSTableBuilder");
 		}
 
@@ -79,7 +79,7 @@ namespace BACH
 
 		if (node_idx >= entry.json_tree.size() || entry.json_tree[node_idx].empty()) {
 			// 叶子节点：提取数据到对应字段
-			size_t field_type = current_schema_->fields[field_id].type;
+			FieldType field_type = document_schema->fields[field_id].type;
 
 			if (tree_entry.end == (uint16_t)-1) {
 				field_type_include_null_count[field_id]++;
@@ -98,22 +98,22 @@ namespace BACH
 						storeVariableLengthData(field_id, field_value, field_pair);
 						break;
 					case FieldType::INT64:
-						storeFixedLengthData(field_id, field_value, FieldType::INT64, field_pair);
+						storeFixedLengthData(field_id, field_value, FieldType::INT64, field_pair.second);
 						break;
 					case FieldType::INT32:
-						storeFixedLengthData(field_id, field_value, FieldType::INT32, field_pair);
+						storeFixedLengthData(field_id, field_value, FieldType::INT32, field_pair.second);
 						break;
 					case FieldType::DOUBLE:
-						storeFixedLengthData(field_id, field_value, FieldType::DOUBLE, field_pair);
+						storeFixedLengthData(field_id, field_value, FieldType::DOUBLE, field_pair.second);
 						break;
 					case FieldType::BOOL:
-						storeFixedLengthData(field_id, field_value, FieldType::BOOL, field_pair);
+						storeFixedLengthData(field_id, field_value, FieldType::BOOL, field_pair.second);
 						break;
 					case FieldType::TIMESTAMP:
-						storeFixedLengthData(field_id, field_value, FieldType::TIMESTAMP, field_pair);
+						storeFixedLengthData(field_id, field_value, FieldType::TIMESTAMP, field_pair.second);
 						break;
 					case FieldType::UINT8:
-						storeFixedLengthData(field_id, field_value, FieldType::UINT8, field_pair);
+						storeFixedLengthData(field_id, field_value, FieldType::UINT8, field_pair.second);
 						break;
 				}
 
@@ -170,7 +170,8 @@ namespace BACH
 				field_type_include_null_count[field_id]++;
 				// 根据字段id存入对应的field_value_list位置
 				auto& field_pair = document_field_data[field_id];
-				storeFixedLengthData(field_id, tree_entry.begin, FieldType::UINT8, field_pair);	
+				std::string uint8_value = std::to_string(tree_entry.begin);
+				storeFixedLengthData(field_id, uint8_value, FieldType::UINT8, field_pair.second);	
 				singel_json_field_type_and_pos_in_columnar_data.push_back(std::make_pair(field_id, field_type_count[field_id]++));
 			}
 			
@@ -365,7 +366,7 @@ namespace BACH
 			// mask_list从1开始读，然后末尾再放个0，也就是把原来的mask_list[0]给移到末尾去了
 			mask_list[i].push_back(0);
 
-			for (uint8_t k = 1; k < schema->high[i]; k++) {
+			for (uint8_t k = 1; k < document_schema->high[i]; k++) {
 				for (size_t j = 1; j < mask_list[i].size(); j++) {
 					x |= (mask_list[i][j] < k);
 					count++;
@@ -494,22 +495,22 @@ namespace BACH
 		size_t size = null_mask.size();
 		uint8_t x = 0;
 		for (size_t i = 0; i < size; i += 8) {
-			uint8_t x = 0;
-			size_t bits = std::min(8ULL, size - i);
+			uint8_t byte_val = 0;
+			size_t bits = std::min(size_t(8), size - i);
 
 			for (size_t b = 0; b < bits; b++) {
 				if (null_mask[i + b]) {
-					x |= (128 >> b);  // 128 = 1 << 7
+					byte_val |= (128 >> b);  // 128 = 1 << 7
 				}
 			}
-			
-			util::PutFixed(buffer, x);
+
+			util::PutFixed(buffer, byte_val);
 		}
 		writer->append(buffer.data(), buffer.size());
 	}
 
 	// 落盘mask掩码
-	void DocumentSSTableBuilder::writeMaskList(field_type_t field_id, const std::vector<uint8_t>& mask_list)
+	void DocumentSSTableBuilder::writeMaskList(field_type_t field_id, std::vector<uint8_t>& mask_list)
 	{
 		std::string buffer;
 
@@ -520,7 +521,7 @@ namespace BACH
 		for (uint8_t k = 1; k < max_depth; k++) {
 			for (size_t base = 1; base < mask_list.size(); base += 8) {
 				uint8_t x = 0;
-				size_t end = std::min(base + 8, mask_list.size());
+				size_t end = std::min(static_cast<size_t>(base + 8), mask_list.size());
             
 				for (size_t j = base; j < end; j++) {
 					if (mask_list[j] < k) {

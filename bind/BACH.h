@@ -3,6 +3,8 @@
 #include <math.h>
 #include <vector>
 #include <functional>
+#include "BACH/utils/types.h"
+#include "BACH/memory/DocumentCollectionManager.h"
 
 #pragma once
 
@@ -69,6 +71,8 @@ namespace BACH
 namespace bach
 {
 	using label_t = BACH::label_t;
+	using doc_id_t = BACH::doc_id_t;
+	using collection_id_t = BACH::collection_id_t;
 
 	class Transaction;
 	class DB
@@ -78,7 +82,7 @@ namespace bach
 		~DB();
 		Transaction BeginTransaction();
 		Transaction BeginReadOnlyTransaction();
-		void AddCollection(std::string collection_name);
+		void AddCollection(std::string collection_name, BACH::CollectionSchema collection_schema);
 	private:
 		const std::unique_ptr<BACH::DB> db;
 	};

@@ -29,7 +29,7 @@ namespace BACH
 		}
 		Memtable = std::make_unique<MemoryManager>(this);
 		Files = std::make_unique<FileManager>(this);
-		DocumentCollectionManager = std::make_unique<DocumentCollectionManager>();
+		collection_manager = std::make_unique<class DocumentCollectionManager>();
 		for (idx_t i = 0; i < _options->NUM_OF_COMPACTION_THREAD; ++i)
 		{
 			compact_thread.push_back(std::make_shared<std::thread>(
@@ -66,27 +66,27 @@ namespace BACH
 
 	collection_id_t DB::AddCollection(const std::string& collection_name, const CollectionSchema& collection_schema)
 	{
-		return DocumentCollectionManager->add_collection(collection_name, collection_schema);
+		return collection_manager->add_collection(collection_name, collection_schema);
 	}
 
 	void DB::UpdateCollection(const std::string& collection_name, const CollectionSchema& collection_schema)
 	{
-		DocumentCollectionManager->update_collection(collection_name, collection_schema);
+		collection_manager->update_collection(collection_name, collection_schema);
 	}
 
 	std::shared_ptr<DocumentCollection> DB::GetCollectionByCollectionId(collection_id_t collection_id)
 	{
-		return DocumentCollectionManager->get_collection(collection_id);
+		return collection_manager->get_collection(collection_id);
 	}
 
 	std::shared_ptr<DocumentCollection> DB::GetCollectionByCollectionName(const std::string& collection_name)
 	{
-		return DocumentCollectionManager->get_collection(collection_name);
+		return collection_manager->get_collection(collection_name);
 	}
 
 	std::vector<std::shared_ptr<DocumentCollection>> DB::GetAllCollections()
 	{
-		return DocumentCollectionManager->get_all_collections();
+		return collection_manager->get_all_collections();
 	}
 
 	void DB::CompactLoop()
@@ -114,7 +114,6 @@ namespace BACH
 				{
 					// SSTable compaction (严格 Leveling：两两合并)
 					// merge_file_list 和 original_file_list 已经由 GetCompaction 填充
-					x.file_id = Files->GetFileID(x.label_id, x.target_level);
 					x.time = current_version->epoch;
 					time = x.time;
 					edit = Files->MergeSSTable(x);
@@ -131,11 +130,11 @@ namespace BACH
 		}
 	}
 	void DB::ProgressVersion(VersionEdit* edit, time_t time,
-		std::shared_ptr<SizeEntry> size, bool force_leveling)
+		std::shared_ptr<DocumentShard> shard, bool force_leveling)
 	{
 		std::unique_lock<std::mutex> version_lock(version_mutex);
 		Version* tmp = current_version;
-		tmp->AddSizeEntry(size);
+		tmp->AddDocumentShard(shard);
 		current_version = new Version(tmp, edit, time);
 		auto compact = current_version->GetCompaction(edit, force_leveling);
 		if (compact != NULL)

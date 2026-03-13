@@ -15,6 +15,9 @@
 
 namespace BACH
 {
+	// 前向声明
+	struct DocumentShard;
+
 	// 字段定义
 	struct FieldDefinition {
 		std::string name;           // 字段名
@@ -38,12 +41,16 @@ namespace BACH
 		std::vector<bool> is_update_field;  // 是否为更新字段，is_update_field[i] 是字段i是否为更新字段
 		std::map<std::pair<size_t, size_t>, size_t> lca_map; // lca_map[std::make_pair(field_id_x, field_id_y)] = lca_high
 		
-		CollectionSchema() : fields(), primary_key_fields(), field_index(), pre(), is_nested_primary(), high() {}
-		CollectionSchema(std::vector<FieldDefinition> fields, std::vector<std::string> primary_key_fields, std::unordered_map<std::string, size_t> field_index, std::vector<size_t> pre, std::vector<bool> is_nested_primary, std::vector<size_t> high) : fields(fields), primary_key_fields(primary_key_fields), field_index(field_index), pre(pre), is_nested_primary(is_nested_primary), high(high) {
-			
+		CollectionSchema() : fields(), primary_key_fields(), field_index(), pre(), high(), is_leaf(), is_update_field() {}
+		CollectionSchema(std::vector<FieldDefinition> fields, std::vector<std::string> primary_key_fields, std::unordered_map<std::string, size_t> field_index, std::vector<size_t> pre, std::vector<uint8_t> high) : fields(fields), primary_key_fields(primary_key_fields), field_index(field_index), pre(pre), high(high) {
+
 		}
 		field_type_t getLCA(field_type_t field_id_x, field_type_t field_id_y) const {
-			return lca_map[std::make_pair(field_id_x, field_id_y)];
+			auto it = lca_map.find(std::make_pair(field_id_x, field_id_y));
+			if (it != lca_map.end()) {
+				return it->second;
+			}
+			return 0; // 默认返回值，或可以抛出异常
 		}
 
 		// 会返回schema树中从lca到x的路径，需要保证field_id_lca一定是field_id_x的祖先
@@ -58,7 +65,8 @@ namespace BACH
 				current_field_id = pre[current_field_id];
 			}
 			path.push_back(field_id_lca);
-			return path.reverse();
+			std::reverse(path.begin(), path.end());
+			return path;
 		}
 	};
 
@@ -98,6 +106,9 @@ namespace BACH
 		size_t get_memory_usage() const;
 	};
 
+	// 前向声明 ShardParser（在 DocumentShard 定义之前）
+	class ShardParser;
+
 	// 文档分片
 	struct DocumentShard
 	{
@@ -107,6 +118,9 @@ namespace BACH
 		shard_id_t shard_id;        // 分片ID，内存一共两个分片，一个分片落盘的时候就把事务插入到另一个分片
 
 		ConcurrentArray<DocumentEntry> doc_pool;  // 文档数据池
+
+		doc_id_t doc_id_b = MAXDOCID;          // 这个shard中最小的doc_id
+		doc_id_t doc_id_e = 0;          // 这个shard中最大的doc_id
 
 		// 主索引：doc_id → pool_index
 		std::shared_ptr<folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>> doc_id2pool_index;
@@ -120,6 +134,105 @@ namespace BACH
 		~DocumentShard() = default;
 
 		size_t get_memory_usage() const;
+
+		// 获取指定doc_id的DocumentEntry（用于归并时）
+		DocumentEntry* get_entry(doc_id_t doc_id);
+	};
+
+	// ==================== ShardParser 适配器 ====================
+	// 集成文档遍历功能，可以next()遍历shard中的文档（外层循环）
+	class ShardParser
+	{
+	private:
+		std::shared_ptr<DocumentShard> shard;
+		std::shared_ptr<CollectionSchema> schema;
+		DocumentEntry* current_entry;
+		DocumentEntryParser* current_parser;
+
+		// 文档遍历状态（集成 ShardDocAccessor 功能）
+		using SkipListType = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>;
+		std::unique_ptr<SkipListType::Accessor> accessor;
+		typename SkipListType::Accessor::iterator current_it;
+		bool parser_owned;  // current_parser是否需要delete
+
+	public:
+		ShardParser(std::shared_ptr<DocumentShard> s, std::shared_ptr<CollectionSchema> sc)
+			: shard(s), schema(sc), current_entry(nullptr), current_parser(nullptr),
+			  accessor(nullptr), parser_owned(false) {
+			if (shard) {
+				accessor = std::make_unique<SkipListType::Accessor>(shard->doc_id2pool_index);
+				current_it = accessor->begin();
+			}
+		}
+
+		~ShardParser() {
+			if (parser_owned && current_parser) {
+				delete current_parser;
+			}
+		}
+
+		DocumentEntryParser* get_entry_parser(doc_id_t doc_id);
+
+		// 文档遍历接口（集成 ShardDocAccessor）
+		bool has_next() const {
+			return current_it != accessor->end();
+		}
+
+		bool next() {
+			if (current_it != accessor->end()) {
+				++current_it;
+				return true;
+			}
+			return false;
+		}
+
+		std::pair<doc_id_t, idx_t> get_current() const {
+			if (current_it != accessor->end()) {
+				return *current_it;
+			}
+			return {-1, -1}; // 无效值
+		}
+
+		bool get_first() {
+			current_it = accessor->begin();
+			if (current_it != accessor->end()) {
+				return true;
+			}
+			return false;
+		}
+
+		// 获取当前文档的parser
+		DocumentEntryParser* get_current_parser() {
+			auto current_pair = get_current();
+			if (current_pair.first != -1 && current_pair.second != -1) {
+				// 获取DocumentEntry
+				{
+					std::shared_lock<std::shared_mutex> lock(shard->mutex);
+					current_entry = &shard->doc_pool[current_pair.second];
+					if (current_entry) {
+						const_cast<DocumentEntry*>(current_entry)->sort_json_tree();
+					}
+				}
+
+				// 创建或重用parser
+				if (current_parser && !parser_owned) {
+					// 重用栈上的parser
+					new(current_parser) DocumentEntryParser(current_entry, schema);
+				} else {
+					if (current_parser && parser_owned) {
+						delete current_parser;
+					}
+					current_parser = new DocumentEntryParser(current_entry, schema);
+					parser_owned = true;
+				}
+				return current_parser;
+			}
+			return nullptr;
+		}
+
+		// 兼容接口（为了与 DocumentSSTableParser 兼容）
+		bool getNextDocMsg() { return has_next(); }
+		doc_id_t getNowDocId() { return get_current().first; }
 	};
 
 	// 文档集合
@@ -156,7 +269,7 @@ namespace BACH
 	public:
 		// CRUD操作
 		doc_id_t add_new_document(const document_t& document, time_t now_time);
-		doc_id_t add_document(DocumentEntry& entry, doc_id_t doc_id, time_t now_time, bool is_new_doc);
+		doc_id_t add_document(DocumentEntry& entry, doc_id_t doc_id, time_t now_time, bool is_new_doc, const PrimaryKeyValue& primary_key);
 		std::shared_ptr<document_t> get_document_json(doc_id_t doc_id, time_t now_time);
 		std::shared_ptr<DocumentEntry> get_document_entry(doc_id_t doc_id, time_t now_time);
 		void delete_document(const PrimaryKeyValue& primary_key, time_t now_time);

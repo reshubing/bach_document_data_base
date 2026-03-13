@@ -21,7 +21,7 @@ namespace BACH
 			hash_func_num = 32;
 		}
 	}
-	void BloomFilter::insert(const vertex_t& dst)
+	void BloomFilter::insert(const doc_id_t& dst)
 	{
 		uint32_t bits_size = bits_array.size() * 8; 
 		std::string s;
@@ -34,7 +34,7 @@ namespace BACH
 			h += delta;
 		}
 	}
-	bool BloomFilter::exists(const vertex_t& dst)
+	bool BloomFilter::exists(const doc_id_t& dst)
 	{
 		uint32_t bits_size = bits_array.size() * 8;
 		std::string s;

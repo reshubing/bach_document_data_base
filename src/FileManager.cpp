@@ -39,7 +39,24 @@ namespace BACH {
 	//合并多个sstable，对每个文件依次读取树结构，然后通过先判断是否为同一个doc_id，如果是同一个doc_id，则进行树归并。
 	VersionEdit* FileManager::MergeSSTable(Compaction& compaction) {
 		VersionEdit* edit = new VersionEdit();
-		collection_schema = db->CollectionSchema;
+		// 从collection获取schema
+		auto collection = db->collection_manager->get_collection(compaction.label_id);
+		if (!collection || !collection->schema) {
+			throw std::runtime_error("Collection or schema not found for collection_id: " + std::to_string(compaction.label_id));
+		}
+		doc_id_t doc_id_b = MAXDOCID;
+		doc_id_t doc_id_e;
+		for (auto file : compaction.merge_file_list) {
+			if (file->doc_id_b < doc_id_b) {
+				doc_id_b = file->doc_id_b;
+			}
+		}
+		for (auto file : compaction.original_file_list) {
+			if (file->doc_id_b < doc_id_b) {
+				doc_id_b = file->doc_id_b;
+			}
+		}
+		collection_schema = collection->schema;
 		std::shared_ptr<FileWriter> file_writer;
 		DocumentSSTableBuilder* sst_builder = nullptr;
 		FileMetaData* temp_file_metadata = nullptr;
@@ -60,12 +77,12 @@ namespace BACH {
 			auto label_id = compaction.label_id;
 			auto file_id = GetFileID(label_id, compaction.target_level);
 			temp_file_metadata = new FileMetaData(label_id,
-				compaction.target_level, compaction.doc_id_b,
-				file_id, db->Labels->GetLabelName(label_id));
+				compaction.target_level, doc_id_b,
+				file_id, collection->name);
 			std::string file_name = temp_file_metadata->file_name;
 			file_writer = std::make_shared<FileWriter>(db->options->STORAGE_DIR + "/" + file_name);
 			sst_builder = new DocumentSSTableBuilder(file_writer, db->options);
-			sst_builder->setSchema(collection_schema);
+			sst_builder->SetSchema(collection_schema);
 
 			// 记录当前的doc_offset，doc_offset就是归并了一些doc之后，这些doc的tree_structure的offset（tree_structure是个三元组的列表，doc_offset就是这些三元组的个数之和）
 			now_doc_offset = 0;
@@ -74,7 +91,7 @@ namespace BACH {
 			sst_builder->columnar_data_offset = sst_builder->getCurrentFileOffset();
 			
 			// 写入列存数据
-			for (size_t field_id = 0; field_id < columnar_data_correspond_parser_id_list.size(); field_id++) {
+			for (field_type_t field_id = 0; field_id < columnar_data_correspond_parser_id_list.size(); field_id++) {
 				uint16_t field_count = 0;
 				uint64_t field_data_len = 0;
 
@@ -103,11 +120,12 @@ namespace BACH {
 							cnt++;
 						}
 						if (not_deleted) { // 如果没有被打上删除标记，就正常落盘
-							sst_builder->writeSingelFieldValue(field_id, field_val);
+							std::string field_val_str = serializeFieldValue(field_val);
+							sst_builder->writeSingelFieldValue(field_id, field_val_str);
 							field_count ++;
-							field_data_len += field_val.size() + sizeof(time_t);
+							field_data_len += field_val_str.size() + sizeof(time_t);
 							if (is_variable_length_data) {
-								now_variable_length_data_offset += field_val.size() + sizeof(time_t);
+								now_variable_length_data_offset += field_val_str.size() + sizeof(time_t);
 							}
 						}
 						else { // 如果被打上删除标记，就只落盘null掩码，相当于变为null了
@@ -116,11 +134,12 @@ namespace BACH {
 						cnt++;
 					}
 					else { // 如果是非更新字段，落盘的时候不需要考虑删除标记，getFieldValue获取的second就是field_val,first一定是true
-						sst_builder->writeSingelFieldValue(field_id, field_val);
+						std::string field_val_str = serializeFieldValue(field_val);
+						sst_builder->writeSingelFieldValue(field_id, field_val_str);
 						field_count ++;
-						field_data_len += field_val.size();
+						field_data_len += field_val_str.size();
 						if (is_variable_length_data) {
-							now_variable_length_data_offset += field_val.size();	
+							now_variable_length_data_offset += field_val_str.size();
 						}
 					}
 					if (is_variable_length_data) {
@@ -151,13 +170,14 @@ namespace BACH {
 			// 落盘列存数据的offset_list
 			sst_builder->writeRow(sst_builder->buildColumnarDataOffsetListRow());
 			// 在文件最后写入各行的offset和doc_count
-			sst_builder->doc_count = doc_id_list.size();
+			sst_builder->doc_count = sst_builder->doc_id_list.size();
 			sst_builder->writeOffsetsAtEnd();
 
 			// 落盘文件信息
 			file_writer->flush();
 
 			// todo() 整理整个新的sstable的文件信息
+			temp_file_metadata->doc_id_e = doc_id_e;
 			temp_file_metadata->filter = sst_builder->GetSSTableDocBitmap(); //获取布隆过滤器filter
 			delete sst_builder;
 			temp_file_metadata->file_size = file_writer->file_size();
@@ -219,7 +239,7 @@ namespace BACH {
 			prev_same_field_type_pos_in_json_pool.clear();
 			dp.clear();
 			
-			new_sstable_doc_metadata.push(std::make_pair(0, 0)); // 头节点是个虚拟节点，理论上不需要存，但是为了方便不易错以及把 new_sstable_doc_tree_structure 和 new_sstable_doc_metadata 一对一对齐，所以加了个空的当填充物 
+			new_sstable_doc_metadata.push_back(std::make_pair(0, 0)); // 头节点是个虚拟节点，理论上不需要存，但是为了方便不易错以及把 new_sstable_doc_tree_structure 和 new_sstable_doc_metadata 一对一对齐，所以加了个空的当填充物
 			fa_point_list.push_back(0); // 同样这个头节点已经没有父节点了，所以直接填0
 			merging_tree(parsers, file_ids, parser_ids, compaction.time);
 			sst_builder->writeSingelJsonTreeStructure(new_sstable_doc_tree_structure, new_sstable_doc_metadata);
@@ -240,7 +260,7 @@ namespace BACH {
 					if (parser_id < meger_file_count) { // 如果是meger_file_list，就继续添加这个meger_file_list的下一个文件的第一个doc
 						merge_file_idx++;
 						if (merge_file_idx < meger_file_count) {
-							if (merge_file_idx < file_ids.size() && parsers[merge_file_idx].getNextDocMsg()) {
+							if (parsers[merge_file_idx].getNextDocMsg()) {
 								q.push(SingelDocInformation(parsers[merge_file_idx].getNowDocId(), merge_file_idx));
 							}
 						}
@@ -248,7 +268,7 @@ namespace BACH {
 					else { // 如果是原文件，就继续添加这个原文件的下一个文件的第一个doc
 						original_file_idx++;
 						if (original_file_idx < file_ids.size()) {
-							if (original_file_idx < file_ids.size() && parsers[original_file_idx].getNextDocMsg()) {
+							if (parsers[original_file_idx].getNextDocMsg()) {
 								q.push(SingelDocInformation(parsers[original_file_idx].getNowDocId(), original_file_idx));
 							}	
 						}
@@ -256,8 +276,10 @@ namespace BACH {
 				}
 			}
 			
-			if (sstable_size >= db->options->SSTABLE_SIZE_THRESHOLD) {
+			if (sstable_size >= db->options->SSTABLE_SIZE_LIMIT) {
+				doc_id_e = doc.doc_id;
 				gen_sstable_file();
+				doc_id_b = q.top().doc_id;
 				init_when_create_new_sstable();
 			}
 		}
@@ -278,7 +300,7 @@ namespace BACH {
 
 	struct TreePointInformation {
 		size_t parser_id_in_parsers;
-		size_t field_id;
+		field_type_t field_id;
 		uint8_t not_leaf_value;
 		bool is_null;
 
@@ -303,7 +325,7 @@ namespace BACH {
 		}
 	};
 	// parser_ids用于记录当前需要进行树合并的parser_id(parser_id即为parsers的index);
-	void merging_tree(vector<DocumentSSTableParser>& parsers, vector<int>& file_ids, vector<size_t>& parser_ids, time_t time) {
+	void FileManager::merging_tree(vector<DocumentSSTableParser>& parsers, vector<int>& file_ids, vector<size_t>& parser_ids, time_t time) {
 		std::priority_queue<TreePointInformation> q;
 		std::vector<uint16_t> counts; 
 		counts.resize(parsers.size(), 0);
@@ -313,8 +335,9 @@ namespace BACH {
 		new_sstable_doc_tree_structure.push_back(0); // 先占个位置
 		for (size_t i = 0; i < parser_ids.size(); i++) {
 			auto now_parser = parsers[parser_ids[i]];
-			counts[parser_ids[i]] = now_parser.now_doc_tree_structure[now_parser.now_doc_tree_structure_index++];
-			auto now_field_id = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
+			size_t old_index = now_parser.incrementAndGetNowDocTreeStructureIndex();
+			counts[parser_ids[i]] = now_parser.getNowDocTreeStructure()[old_index];
+			auto now_field_id = now_parser.getNowDocMetadata()[now_parser.getNowDocTreeStructureIndex()].first;
 			if (collection_schema->is_leaf[now_field_id]) {
 				// 如果是叶子节点，就可以暂时不读Field Value值，因为归并的时候就可以不用区分了，非叶子节点可能会存在field id一样，但是value值不一样的，代表不同的group；
 				// 但是叶子节点，就不会存在这种情况，因为保证叶子节点是唯一的，也就是同一个非叶子结点下的叶子节点，field id都是不一样的，所以不需要通过value区分，只需要通过field id就可以区分。
@@ -331,13 +354,16 @@ namespace BACH {
 				uint8_t field_val = -1;
 				if (!is_null) {
 					// 获取FieldValue,在非叶子结点，获取的value一定是uint8_t类型的，not_deleted(first)也一定会是true，所以可以直接获取second
-					field_val = getFieldValue(now_parser, now_field_id, FieldType::UINT8, time).second;
+					auto [not_deleted, field_val_variant] = getNextFieldValue(now_parser, now_field_id, FieldType::UINT8, time);
+					if (not_deleted && std::holds_alternative<uint8_t>(field_val_variant)) {
+						field_val = std::get<uint8_t>(field_val_variant);
+					}
 				}
 				TreePointInformation info{
 					parser_ids[i],
 					now_field_id,
 					field_val,
-					is_null	
+					is_null
 				};
 				q.push(info);
 			}
@@ -400,12 +426,12 @@ namespace BACH {
 
 				for (auto& info : same_field_type_and_value_info) {
 					auto now_parser = parsers[info.parser_id_in_parsers];
-					now_parser.now_doc_tree_structure_index ++; // 树结构指示的当前节点已经处理完了，所以到达下一个节点
+					now_parser.incrementAndGetNowDocTreeStructureIndex(); // 树结构指示的当前节点已经处理完了，所以到达下一个节点
 					counts[info.parser_id_in_parsers] --; // 计数器减一，如果减到0，则说明当前递归下的这个parser的所有孩子节点都已经处理完了
 					if(counts[info.parser_id_in_parsers] == 0) {
 						continue;
 					}
-					auto now_field_id = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
+					auto now_field_id = now_parser.getNowDocMetadata()[now_parser.getNowDocTreeStructureIndex()].first;
 					if (collection_schema->is_leaf[now_field_id]) {
 						// 如果是叶子节点，就可以暂时不读Field Value值，因为归并的时候就可以不用区分了，非叶子节点可能会存在field id一样，但是value值不一样的，代表不同的group；
 						// 但是叶子节点，就不会存在这种情况，因为保证叶子节点是唯一的，也就是同一个非叶子结点下的叶子节点，field id都是不一样的，所以不需要通过value区分，只需要通过field id就可以区分。
@@ -422,13 +448,16 @@ namespace BACH {
 						uint8_t field_val = -1;
 						if (!is_null) {
 							// 获取FieldValue,在非叶子结点，获取的value一定是uint8_t类型的，not_deleted(first)也一定会是true，所以可以直接获取second
-							field_val = getFieldValue(now_parser, now_field_id, FieldType::UINT8, time).second;
+							auto [not_deleted, field_val_variant] = getNextFieldValue(now_parser, now_field_id, FieldType::UINT8, time);
+							if (not_deleted && std::holds_alternative<uint8_t>(field_val_variant)) {
+								field_val = std::get<uint8_t>(field_val_variant);
+							}
 						}
 						TreePointInformation info{
 							info.parser_id_in_parsers,
 							now_field_id,
 							field_val,
-							is_null	
+							is_null
 						};
 						q.push(info);
 					}	
@@ -441,7 +470,7 @@ namespace BACH {
 					columnar_data_is_deleted[info.field_id].push_back(false);
 					null_mask_list[info.field_id].push_back(true);
 					sstable_size += sizeof(uint8_t) + (collection_schema->is_update_field[info.field_id] ? sizeof(time_t) : 0);
-					field_value_list[info.field_id].push_back(std::make_pair(true, FieldValue::uint8_t(info.not_leaf_value)));
+					field_value_list[info.field_id].push_back(std::make_pair(true, FieldValue(static_cast<uint8_t>(info.not_leaf_value))));
 				}
 				else {
 					null_mask_list[info.field_id].push_back(false);
@@ -467,7 +496,7 @@ namespace BACH {
 					if(counts[parser_id] == 0) {
 						continue;
 					}
-					auto now_field_id = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
+					auto now_field_id = now_parser.getNowDocMetadata()[now_parser.getNowDocTreeStructureIndex()].first;
 					if (collection_schema->is_leaf[now_field_id]) {
 						// 如果是叶子节点，就可以暂时不读Field Value值，因为归并的时候就可以不用区分了，非叶子节点可能会存在field id一样，但是value值不一样的，代表不同的group；
 						// 但是叶子节点，就不会存在这种情况，因为保证叶子节点是唯一的，也就是同一个非叶子结点下的叶子节点，field id都是不一样的，所以不需要通过value区分，只需要通过field id就可以区分。
@@ -484,13 +513,16 @@ namespace BACH {
 						uint8_t field_val = -1;
 						if (!is_null) {
 							// 获取FieldValue,在非叶子结点，获取的value一定是uint8_t类型的，not_deleted(first)也一定会是true，所以可以直接获取second
-							field_val = getFieldValue(now_parser, now_field_id, FieldType::UINT8, time).second;
+							auto [not_deleted, field_val_variant] = getNextFieldValue(now_parser, now_field_id, FieldType::UINT8, time);
+							if (not_deleted && std::holds_alternative<uint8_t>(field_val_variant)) {
+								field_val = std::get<uint8_t>(field_val_variant);
+							}
 						}
 						TreePointInformation info{
 							parser_id,
 							now_field_id,
 							field_val,
-							is_null	
+							is_null
 						};
 						q.push(info);
 					}	
@@ -501,7 +533,7 @@ namespace BACH {
 	}
 
 	// 当前遍历到了node_idx节点，是field_id类型的字段，需要找这个节点与之前相同字段类型的节点的LCA
-	void find_lca(size_t field_id, size_t node_idx) {
+	void FileManager::find_lca(field_type_t field_id, size_t node_idx) {
 		if (collection_schema->is_leaf[field_id]) { // 如果是叶子节点
 			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) { // 如果之前没有这个字段类型，说明上个此字段类型在前面的其他json串中
 				lca_list[field_id].push_back(0);
@@ -554,7 +586,7 @@ namespace BACH {
 		}
 	}
 
-	std::pair<bool, FieldValue> getNextFieldValue(DocumentSSTableParser& parser, size_t field_id, FieldType field_type, time_t time) {
+	std::pair<bool, FieldValue> FileManager::getNextFieldValue(DocumentSSTableParser& parser, field_type_t field_id, FieldType field_type, time_t time) {
 		switch (field_type) {
 			case FieldType::INT32:
 				return parser.getNextFieldValue<int32_t>(field_id, time);
@@ -595,7 +627,20 @@ namespace BACH {
 	VersionEdit* FileManager::MergeMemtableWithLevel0(Compaction& compaction)
 	{
 		VersionEdit* edit = new VersionEdit();
-		collection_schema = db->CollectionSchema;
+		// 从collection获取schema
+		auto collection = db->collection_manager->get_collection(compaction.label_id);
+		if (!collection || !collection->schema) {
+			throw std::runtime_error("Collection or schema not found for collection_id: " + std::to_string(compaction.label_id));
+		}
+		doc_id_t doc_id_b = MAXDOCID;
+		doc_id_t doc_id_e;
+		for (auto file : compaction.original_file_list) {
+			if (file->doc_id_b < doc_id_b) {
+				doc_id_b = file->doc_id_b;
+			}
+		}
+		doc_id_b = min(doc_id_b, compaction.Persistence->doc_id_b);
+		collection_schema = collection->schema;
 		std::shared_ptr<FileWriter> file_writer;
 		DocumentSSTableBuilder* sst_builder = nullptr;
 		FileMetaData* temp_file_metadata = nullptr;
@@ -616,12 +661,12 @@ namespace BACH {
 			auto label_id = compaction.label_id;
 			auto file_id = GetFileID(label_id, compaction.target_level);
 			temp_file_metadata = new FileMetaData(label_id,
-				compaction.target_level, compaction.doc_id_b,
-				file_id, db->Labels->GetLabelName(label_id));
+				compaction.target_level, doc_id_b,
+				file_id, collection->name);
 			std::string file_name = temp_file_metadata->file_name;
 			file_writer = std::make_shared<FileWriter>(db->options->STORAGE_DIR + "/" + file_name);
 			sst_builder = new DocumentSSTableBuilder(file_writer, db->options);
-			sst_builder->setSchema(collection_schema);
+			sst_builder->SetSchema(collection_schema);
 
 			// 记录当前的doc_offset，doc_offset就是归并了一些doc之后，这些doc的tree_structure的offset（tree_structure是个三元组的列表，doc_offset就是这些三元组的个数之和）
 			now_doc_offset = 0;
@@ -631,7 +676,7 @@ namespace BACH {
 			sst_builder->columnar_data_offset = sst_builder->getCurrentFileOffset();
 
 			// 写入列存数据
-			for (size_t field_id = 0; field_id < columnar_data_correspond_parser_id_list.size(); field_id++) {
+			for (field_type_t field_id = 0; field_id < columnar_data_correspond_parser_id_list.size(); field_id++) {
 				uint16_t field_count = 0;
 				uint64_t field_data_len = 0;
 
@@ -659,11 +704,13 @@ namespace BACH {
 							cnt++;
 						}
 						if (not_deleted) { // 如果没有被打上删除标记，就正常落盘
-							sst_builder->writeSingelFieldValue(field_id, field_val);
+							// 将variant转换为string
+							std::string field_val_str = serializeFieldValue(field_val);
+							sst_builder->writeSingelFieldValue(field_id, field_val_str);
 							field_count ++;
-							field_data_len += field_val.size() + sizeof(time_t);
+							field_data_len += field_val_str.size() + sizeof(time_t);
 							if (is_variable_length_data) {
-								now_variable_length_data_offset += field_val.size() + sizeof(time_t);
+								now_variable_length_data_offset += field_val_str.size() + sizeof(time_t);
 							}
 						}
 						else { // 如果被打上删除标记，就只落盘null掩码，相当于变为null了
@@ -672,11 +719,13 @@ namespace BACH {
 						cnt++;
 					}
 					else { // 如果是非更新字段，落盘的时候不需要考虑删除标记，getFieldValue获取的second就是field_val,first一定是true
-						sst_builder->writeSingelFieldValue(field_id, field_val);
+						// 将variant转换为string
+						std::string field_val_str = serializeFieldValue(field_val);
+						sst_builder->writeSingelFieldValue(field_id, field_val_str);
 						field_count ++;
-						field_data_len += field_val.size();
+						field_data_len += field_val_str.size();
 						if (is_variable_length_data) {
-							now_variable_length_data_offset += field_val.size();
+							now_variable_length_data_offset += field_val_str.size();
 						}
 					}
 					if (is_variable_length_data) {
@@ -740,30 +789,19 @@ namespace BACH {
 		// Shard parser索引（不在parsers中，单独处理）
 		const size_t shard_parser_idx = SIZE_MAX;  // 用特殊值表示shard
 
-		// 获取shard的迭代器
-		using SkipListIterator = typename folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>::Iterator;
-		SkipListIterator shard_iter, shard_end;
-
-		{
-			std::shared_lock<std::shared_mutex> lock(compaction.Persistence->mutex);
-			shard_iter = compaction.Persistence->doc_id2pool_index->begin();
-			shard_end = compaction.Persistence->doc_id2pool_index->end();
-		}
+		// 创建ShardParser来访问shard的文档
+		ShardParser shard_parser(compaction.Persistence, collection_schema);
 
 		std::priority_queue<SingelDocInformation> q;
 
 		// 添加original_file_list的第一个parser的第一个doc
-		if(parsers[original_file_idx].getNextDocMsg()) {
+		if(!parsers.empty() && parsers[original_file_idx].getNextDocMsg()) {
 			q.push(SingelDocInformation(parsers[original_file_idx].getNowDocId(), original_file_idx));
 		}
 
 		// 添加shard的第一个doc
-		{
-			if (shard_iter != shard_end) {
-				auto& key_value = *shard_iter;
-				doc_id_t first_doc_id = key_value.first;
-				q.push(SingelDocInformation(first_doc_id, shard_parser_idx));
-			}
+		if (shard_parser.get_first()) {
+			q.push(SingelDocInformation(shard_parser.getNowDocId(), shard_parser_idx));
 		}
 
 		// LCA的存储结构已经在类成员中定义
@@ -793,7 +831,7 @@ namespace BACH {
 			prev_same_field_type_pos_in_json_pool.clear();
 			dp.clear();
 
-			new_sstable_doc_metadata.push(std::make_pair(0, 0)); // 头节点是个虚拟节点，理论上不需要存，但是为了方便不易错以及把 new_sstable_doc_tree_structure 和 new_sstable_doc_metadata 一对一对齐，所以加了个空的当填充物
+			new_sstable_doc_metadata.push_back(std::make_pair(0, 0)); // 头节点是个虚拟节点，理论上不需要存，但是为了方便不易错以及把 new_sstable_doc_tree_structure 和 new_sstable_doc_metadata 一对一对齐，所以加了个空的当填充物
 			fa_point_list.push_back(0); // 同样这个头节点已经没有父节点了，所以直接填0
 
 			// 判断是否包含shard的doc
@@ -807,7 +845,8 @@ namespace BACH {
 
 			if (has_shard_doc) {
 				// shard + original_file_list（可能为空）：调用专门的归并函数
-				merging_tree_with_shard(parsers, file_ids, parser_ids, compaction.Persistence,
+				auto entry_parser = shard_parser.get_entry_parser(doc.doc_id);
+				merging_tree_with_shard(parsers, file_ids, parser_ids, entry_parser,
 					shard_parser_idx, doc.doc_id, compaction.time);
 			}
 			else {
@@ -827,13 +866,9 @@ namespace BACH {
 			// 推进数据源
 			for (auto parser_id : parser_ids) {
 				if (parser_id == shard_parser_idx) {
-					// shard的迭代器
-					{
-						++shard_iter;
-						if (shard_iter != shard_end) {
-							auto& next_key_value = *shard_iter;
-							q.push(SingelDocInformation(next_key_value.first, parser_id));
-						}
+					// shard的迭代器 - 获取下一个doc
+					if (shard_parser.next()) {
+						q.push(SingelDocInformation(shard_parser.getNowDocId(), parser_id));
 					}
 				}
 				else {
@@ -846,14 +881,16 @@ namespace BACH {
 						if (original_file_idx < file_ids.size()) {
 							if (original_file_idx < file_ids.size() && parsers[original_file_idx].getNextDocMsg()) {
 								q.push(SingelDocInformation(parsers[original_file_idx].getNowDocId(), original_file_idx));
-							}	
+							}
 						}
 					}
 				}
 			}
 
-			if (sstable_size >= db->options->SSTABLE_SIZE_THRESHOLD) {
+			if (sstable_size >= db->options->SSTABLE_SIZE_LIMIT) {
+				doc_id_e = doc.doc_id;
 				gen_sstable_file();
+				doc_id_b = q.top().doc_id;
 				init_when_create_new_sstable();
 			}
 		}
@@ -872,36 +909,23 @@ namespace BACH {
 	// ==================== merging_tree_with_shard 实现 ====================
 	// 处理Shard和original_file_list parser的树归并
 	// 使用ShardParser适配器，完全复用merging_tree的逻辑
-	void merging_tree_with_shard(
+	void FileManager::merging_tree_with_shard(
 		vector<DocumentSSTableParser>& parsers,
 		vector<int>& file_ids,
 		vector<size_t>& parser_ids,
-		std::shared_ptr<DocumentShard> shard,
+		DocumentEntryParser* entry_parser,
 		size_t shard_parser_idx,
 		doc_id_t doc_id,
 		time_t time)
 	{
-		// 获取shard的entry
-		DocumentEntry* shard_entry = nullptr;
-		{
-			std::shared_lock<std::shared_mutex> lock(shard->mutex);
-			auto find_iter = shard->doc_id2pool_index->find(std::make_pair(doc_id, 0));
-			if (find_iter != shard->doc_id2pool_index->end()) {
-				shard_entry = &shard->doc_pool[find_iter->second];
-				// 对json_tree进行排序
-				const_cast<DocumentEntry*>(shard_entry)->sort_json_tree();
-			}
-		}
 
-		if (shard_entry == nullptr) {
-			// 如果shard entry为空，直接使用original_file_list的数据
+		if (entry_parser == nullptr) {
+			// 如果shard中没有这个doc_id，直接使用original_file_list的数据
 			merging_tree(parsers, file_ids, parser_ids, time);
 			return;
 		}
 
-		// 创建ShardParser适配器
-		ShardParser shard_parser(shard_entry, collection_schema);
-		shard_parser.getNextDocTreeStructure();
+		entry_parser->getNextDocTreeStructure();
 
 		std::priority_queue<TreePointInformation> q;
 		std::vector<uint16_t> counts;
@@ -916,24 +940,24 @@ namespace BACH {
 
 			if (parser_id == shard_parser_idx) {
 				// 处理shard parser
-				counts[parser_id] = shard_parser.getCurrentChildCount();
-				auto now_field_id = shard_parser.getCurrentFieldId();
+				counts[parser_id] = entry_parser->getCurrentChildCount();
+				auto now_field_id = entry_parser->getCurrentFieldId();
 
 				if (collection_schema->is_leaf[now_field_id]) {
 					TreePointInformation info{
 						parser_id,
 						now_field_id,
 						0,
-						shard_parser.getNextValueIsNull(now_field_id)
+						entry_parser->getNextValueIsNull(now_field_id)
 					};
 					q.push(info);
 				} else {
-					bool is_null = shard_parser.getNextValueIsNull(now_field_id);
+					bool is_null = entry_parser->getNextValueIsNull(now_field_id);
 					uint8_t field_val = -1;
 					if (!is_null) {
-						auto [not_deleted, field_val_str] = shard_parser.getNextFieldValue<uint8_t>(now_field_id, time);
-						if (!field_val_str.empty()) {
-							field_val = static_cast<uint8_t>(field_val_str[0]);
+						auto [not_deleted, field_val_uint8] = entry_parser->getNextFieldValue<uint8_t>(now_field_id, time);
+						if (not_deleted) {
+							field_val = field_val_uint8;
 						}
 					}
 					TreePointInformation info{
@@ -947,8 +971,9 @@ namespace BACH {
 			} else {
 				// 处理original_file_list parser
 				auto now_parser = parsers[parser_id];
-				counts[parser_id] = now_parser.now_doc_tree_structure[now_parser.now_doc_tree_structure_index++];
-				auto now_field_id = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
+				size_t old_index = now_parser.incrementAndGetNowDocTreeStructureIndex();
+				counts[parser_id] = now_parser.getNowDocTreeStructure()[old_index];
+				auto now_field_id = now_parser.getNowDocMetadata()[now_parser.getNowDocTreeStructureIndex()].first;
 
 				if (collection_schema->is_leaf[now_field_id]) {
 					TreePointInformation info{
@@ -962,7 +987,10 @@ namespace BACH {
 					bool is_null = now_parser.getNextValueIsNull(now_field_id);
 					uint8_t field_val = -1;
 					if (!is_null) {
-						field_val = getFieldValue(now_parser, now_field_id, FieldType::UINT8, time).second;
+						auto [not_deleted, field_val_variant] = getNextFieldValue(now_parser, now_field_id, FieldType::UINT8, time);
+						if (not_deleted && std::holds_alternative<uint8_t>(field_val_variant)) {
+							field_val = std::get<uint8_t>(field_val_variant);
+						}
 					}
 					TreePointInformation info{
 						parser_id,
@@ -1021,9 +1049,10 @@ namespace BACH {
 							columnar_data_is_deleted[now_info.field_id].push_back(false);
 
 							// 获取字段值
-							std::pair<bool, std::string> field_val_pair;
+							std::pair<bool, FieldValue> field_val_pair;
 							if (now_is_shard) {
-								field_val_pair = shard_parser.getNextFieldValue<std::string>(now_info.field_id, time);
+								auto [not_deleted, field_val_str] = entry_parser->getNextFieldValue<std::string>(now_info.field_id, time);
+								field_val_pair = std::make_pair(not_deleted, FieldValue(field_val_str));
 							} else {
 								field_val_pair = getNextFieldValue(parsers[now_info.parser_id_in_parsers],
 									now_info.field_id, collection_schema->fields[now_info.field_id].type, time);
@@ -1062,24 +1091,24 @@ namespace BACH {
 
 					// 获取下一个节点
 					if (info_is_shard) {
-						shard_parser.incrementTreeIndex();
-						auto now_field_id = shard_parser.getCurrentFieldId();
+						entry_parser->incrementTreeIndex();
+						auto now_field_id = entry_parser->getCurrentFieldId();
 
 						if (collection_schema->is_leaf[now_field_id]) {
 							TreePointInformation next_info{
 								info.parser_id_in_parsers,
 								now_field_id,
 								0,
-								shard_parser.getNextValueIsNull(now_field_id)
+								entry_parser->getNextValueIsNull(now_field_id)
 							};
 							q.push(next_info);
 						} else {
-							bool is_null = shard_parser.getNextValueIsNull(now_field_id);
+							bool is_null = entry_parser->getNextValueIsNull(now_field_id);
 							uint8_t field_val = -1;
 							if (!is_null) {
-								auto [not_deleted, field_val_str] = shard_parser.getNextFieldValue<uint8_t>(now_field_id, time);
-								if (!field_val_str.empty()) {
-									field_val = static_cast<uint8_t>(field_val_str[0]);
+								auto [not_deleted, field_val_uint8] = entry_parser->getNextFieldValue<uint8_t>(now_field_id, time);
+								if (not_deleted) {
+									field_val = field_val_uint8;
 								}
 							}
 							TreePointInformation next_info{
@@ -1092,7 +1121,7 @@ namespace BACH {
 						}
 					} else {
 						auto now_parser = parsers[info.parser_id_in_parsers];
-						auto now_field_id = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
+						auto now_field_id = now_parser.getNowDocMetadata()[now_parser.getNowDocTreeStructureIndex()].first;
 
 						if (collection_schema->is_leaf[now_field_id]) {
 							TreePointInformation next_info{
@@ -1106,7 +1135,10 @@ namespace BACH {
 							bool is_null = now_parser.getNextValueIsNull(now_field_id);
 							uint8_t field_val = -1;
 							if (!is_null) {
-								field_val = getFieldValue(now_parser, now_field_id, FieldType::UINT8, time).second;
+								auto [not_deleted, field_val_variant] = getNextFieldValue(now_parser, now_field_id, FieldType::UINT8, time);
+								if (not_deleted && std::holds_alternative<uint8_t>(field_val_variant)) {
+									field_val = std::get<uint8_t>(field_val_variant);
+								}
 							}
 							TreePointInformation next_info{
 								info.parser_id_in_parsers,
@@ -1130,9 +1162,9 @@ namespace BACH {
 
 					// 获取字段值
 					if (is_shard) {
-						auto [not_deleted, field_val_str] = shard_parser.getNextFieldValue<uint8_t>(info.field_id, time);
-						if (!field_val_str.empty()) {
-							field_value_list[info.field_id].push_back(std::make_pair(true, FieldValue(static_cast<uint8_t>(field_val_str[0]))));
+						auto [not_deleted, field_val_uint8] = entry_parser->getNextFieldValue<uint8_t>(info.field_id, time);
+						if (not_deleted) {
+							field_value_list[info.field_id].push_back(std::make_pair(true, FieldValue(field_val_uint8)));
 						} else {
 							field_value_list[info.field_id].push_back(std::make_pair(true, FieldValue(static_cast<uint8_t>(info.not_leaf_value))));
 						}
@@ -1162,7 +1194,7 @@ namespace BACH {
 				}
 
 				// 递归处理子节点
-				merging_tree_with_shard(parsers, file_ids, next_to_merge_parser_ids, shard,
+				merging_tree_with_shard(parsers, file_ids, next_to_merge_parser_ids, entry_parser,
 					shard_parser_idx, doc_id, time);
 
 				// 递归返回后，推进parsers
@@ -1176,24 +1208,24 @@ namespace BACH {
 					auto parser_is_shard = (parser_id == shard_parser_idx);
 
 					if (parser_is_shard) {
-						shard_parser.incrementTreeIndex();
-						auto now_field_id = shard_parser.getCurrentFieldId();
+						entry_parser->incrementTreeIndex();
+						auto now_field_id = entry_parser->getCurrentFieldId();
 
 						if (collection_schema->is_leaf[now_field_id]) {
 							TreePointInformation next_info{
 								parser_id,
 								now_field_id,
 								0,
-								shard_parser.getNextValueIsNull(now_field_id)
+								entry_parser->getNextValueIsNull(now_field_id)
 							};
 							q.push(next_info);
 						} else {
-							bool is_null = shard_parser.getNextValueIsNull(now_field_id);
+							bool is_null = entry_parser->getNextValueIsNull(now_field_id);
 							uint8_t field_val = -1;
 							if (!is_null) {
-								auto [not_deleted, field_val_str] = shard_parser.getNextFieldValue<uint8_t>(now_field_id, time);
-								if (!field_val_str.empty()) {
-									field_val = static_cast<uint8_t>(field_val_str[0]);
+								auto [not_deleted, field_val_uint8] = entry_parser->getNextFieldValue<uint8_t>(now_field_id, time);
+								if (not_deleted) {
+									field_val = field_val_uint8;
 								}
 							}
 							TreePointInformation next_info{
@@ -1206,7 +1238,7 @@ namespace BACH {
 						}
 					} else {
 						auto now_parser = parsers[parser_id];
-						auto now_field_id = now_parser.now_doc_metadata[now_parser.now_doc_tree_structure_index].first;
+						auto now_field_id = now_parser.getNowDocMetadata()[now_parser.getNowDocTreeStructureIndex()].first;
 
 						if (collection_schema->is_leaf[now_field_id]) {
 							TreePointInformation next_info{
@@ -1220,7 +1252,10 @@ namespace BACH {
 							bool is_null = now_parser.getNextValueIsNull(now_field_id);
 							uint8_t field_val = -1;
 							if (!is_null) {
-								field_val = getFieldValue(now_parser, now_field_id, FieldType::UINT8, time).second;
+								auto [not_deleted, field_val_variant] = getNextFieldValue(now_parser, now_field_id, FieldType::UINT8, time);
+								if (not_deleted && std::holds_alternative<uint8_t>(field_val_variant)) {
+									field_val = std::get<uint8_t>(field_val_variant);
+								}
 							}
 							TreePointInformation next_info{
 								parser_id,

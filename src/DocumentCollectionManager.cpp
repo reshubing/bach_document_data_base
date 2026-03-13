@@ -27,6 +27,25 @@ namespace BACH
 		return total;
 	}
 
+	DocumentEntry* DocumentShard::get_entry(doc_id_t doc_id) {
+		// 使用跳表查找文档
+		using SkipListType = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>;
+		typename SkipListType::Accessor accessor(doc_id2pool_index);
+		auto it = accessor.find(std::make_pair(doc_id, 0));
+		if (it != accessor.end()) {
+			return &doc_pool[it->second];
+		}
+		return nullptr;
+	}
+
+	DocumentEntryParser* ShardParser::get_entry_parser(doc_id_t doc_id) {
+		if (current_it->first == doc_id) {
+			return new DocumentEntryParser(&shard->doc_pool[current_it->second], schema);
+		}
+		// 使用跳表查找文档
+		return new DocumentEntryParser(shard->get_entry(doc_id), schema);
+	}
+
 	// DocumentCollection实现
 	DocumentCollection::DocumentCollection(collection_id_t id, const std::string& n)
 		: collection_id(id), name(n), next_doc_id(1)
@@ -66,25 +85,28 @@ namespace BACH
 		// 设置文档ID
 		entry.doc_id = doc_id;
 
-		add_document(entry, doc_id, now_time, true);
+		add_document(entry, doc_id, now_time, (existing_id == 0), primary_key);
 
 		return doc_id;
 	}
 
 	// is_new_doc为true表示是新文档，false表示是更新文档
-	doc_id_t DocumentCollection::add_document(DocumentEntry& entry, doc_id_t doc_id, time_t now_time, bool is_new_doc) {
+	doc_id_t DocumentCollection::add_document(DocumentEntry& entry, doc_id_t doc_id, time_t now_time, bool is_new_doc, const PrimaryKeyValue& primary_key) {
 		auto shard = get_active_shard();
 
 		if (now_time > shard->max_time) {
 			shard->max_time = now_time;
 		}
 
+		shard->doc_id_b = std::min(shard->doc_id_b, doc_id);
+		shard->doc_id_e = std::max(shard->doc_id_e, doc_id);
+
 		// 预计算pool_index
 		idx_t predicted_pool_index = shard->doc_pool.size();
 
 		idx_t prev_version = NONEINDEX;
-		// 如果存在，则从doc_id2pool_index获取旧版本的pool_index，并且进行跳表更新
-		if (!is_new_doc) {
+		// 使用跳表更新doc_id2pool_index
+		{
 			using SkipListType = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>;
 			SkipListType::Accessor accessor(shard->doc_id2pool_index);
 			// 使用find查找doc_id（因为比较器只看first部分）
@@ -92,13 +114,10 @@ namespace BACH
 			if (existing != accessor.end()) {
 				// 找到匹配的doc_id，说明是版本更新
 				prev_version = existing->second;
-				accessor.erase(existing);
+				// erase需要key值，而不是iterator
+				accessor.erase(std::make_pair(doc_id, existing->second));
 			}
 
-			accessor.insert(std::make_pair(doc_id, predicted_pool_index));
-		}
-		// 如果不存在，prev_version保持NONEINDEX，且在跳表中插入
-		else {
 			accessor.insert(std::make_pair(doc_id, predicted_pool_index));
 		}
 
@@ -110,7 +129,7 @@ namespace BACH
 		shard->doc_pool.push_back(entry);
 
 		// 如果是新增文档，添加映射
-		if (existing_id == 0 && primary_index && primary_index->key_to_doc_id) {
+		if (is_new_doc && primary_index && primary_index->key_to_doc_id) {
 			using SkipListType = folly::ConcurrentSkipList<std::pair<PrimaryKeyValue, doc_id_t>, PrimaryKeyComparator>;
 			SkipListType::Accessor accessor(primary_index->key_to_doc_id);
 			accessor.insert(std::make_pair(primary_key, doc_id));
@@ -148,14 +167,14 @@ namespace BACH
 				if (entry.deleted) {
 					return nullptr; // 已删除
 				}
-				return std::make_shared<DocValue>(entry.content);
+				return std::make_shared<document_t>(entry.content);
 			}
 			current_index = entry.prev_version;
 		}
 
 		return nullptr; // 没有合适的版本
 	}
-	
+
 	std::shared_ptr<DocumentEntry> DocumentCollection::get_document_entry(doc_id_t doc_id, time_t now_time) {
 		auto shard = get_active_shard();
 
@@ -205,7 +224,8 @@ namespace BACH
 			auto existing = accessor.find(std::make_pair(doc_id, 0));
 			if (existing != accessor.end()) {
 				prev_version = existing->second;
-				accessor.erase(existing);
+				// erase需要key值，而不是iterator
+				accessor.erase(std::make_pair(doc_id, existing->second));
 			}
 
 			// 插入新条目

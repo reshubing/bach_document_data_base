@@ -19,7 +19,7 @@ namespace BACH
 	class DocumentSSTableParser
 	{
 	public:
-		DocumentSSTableParser(std::shared_ptr<FileReader> fileReader, std::shared_ptr<Options> options, std::shared_ptr<CollectionSchema> schema);
+		DocumentSSTableParser(FileReader* fileReader, std::shared_ptr<Options> options, std::shared_ptr<CollectionSchema> document_schema);
 		~DocumentSSTableParser() = default;
 
 		/**
@@ -95,7 +95,7 @@ namespace BACH
 		std::pair<doc_offset_t, doc_offset_t> getDocOffset(doc_id_t doc_id);
 
 
-		void getNextNullMask(field_type_t field_id);
+		bool getNextNullMask(field_type_t field_id);
 
 		/**
 		 * 获取下一个指定字段的值是否为null
@@ -104,25 +104,82 @@ namespace BACH
 		 */
 		bool getNextValueIsNull(field_type_t field_id);
 
+		// 根据bitmap对bitmap中值为1的相应位对应的列存值进行过滤
+		template<typename T>
+		void filter_columnar_data_by_bitmap(field_type_t field_id, std::vector<uint64_t>& bitmap, ValueFilter<T>& value_filter, time_t time);
+
+		// 获得field_id属性的所有null掩码
+		void get_all_null_mask_for_field_id(field_type_t field_id, std::vector<uint64_t>& bitmap);
+
+		// 获得field_id属性的对第k层的mask掩码
+		void get_kth_mask_for_field_id(field_type_t field_id, std::vector<uint64_t>& bitmap, size_t k);
+
+		// x到lca的过滤
+		template<typename T>
+		std::vector<uint64_t> filter_columnar_data_by_bitmap_from_x_to_lca(field_type_t field_id_x, field_type_t field_id_lca, std::vector<uint64_t>& bitmap_x, ValueFilter<T>& value_filter, time_t time);
+
+		// lca到y的过滤
+		std::vector<uint64_t> filter_columnar_data_by_bitmap_from_lca_to_y(field_type_t field_id_lca, field_type_t field_id_y, std::vector<uint64_t>& bitmap_lca);
+
+		/**
+		 * 获取当前文档元数据的引用（用于FileManager）
+		 * @return 当前文档元数据
+		 */
+		const std::vector<std::pair<field_type_t, field_value_pos_in_columnar_data_t>>& getNowDocMetadata() const { return now_doc_metadata; }
+
+		/**
+		 * 获取当前树结构索引（用于FileManager）
+		 * @return 当前树结构索引
+		 */
+		size_t getNowDocTreeStructureIndex() const { return now_doc_tree_structure_index; }
+
+		/**
+		 * 设置当前树结构索引（用于FileManager）
+		 * @param index 新的索引值
+		 */
+		void setNowDocTreeStructureIndex(size_t index) { now_doc_tree_structure_index = index; }
+
+		/**
+		 * 获取当前树结构数据（用于FileManager）
+		 * @return 当前树结构数据
+		 */
+		const std::vector<tree_structure_t>& getNowDocTreeStructure() const { return now_doc_tree_structure; }
+
+		/**
+		 * 增加当前树结构索引（用于FileManager）
+		 * @return 增加前的索引值
+		 */
+		size_t incrementAndGetNowDocTreeStructureIndex() { return now_doc_tree_structure_index++; }
+
 	private:
 		// 缓冲读取函数
 		void ReadDocMsgListBuffer();
 		void ReadCSRBuffer();
+		void ReadTreeStructureBuffer();
 		void ReadMetadataBuffer();
-		void ReadFixedLengthFieldDataBuffer(size_t field_id);
-		void ReadVariableLengthFieldDataBuffer(size_t field_id);
-		void ReadFieldOffsetBuffer(size_t field_id);
-		void ReadFieldNullMaskBuffer(size_t field_id);
+		void ReadFixedLengthFieldDataBuffer(field_type_t field_id);
+		void ReadVariableLengthFieldDataBuffer(field_type_t field_id);
+		void ReadFieldOffsetBuffer(field_type_t field_id);
+		void ReadFieldNullMaskBuffer(field_type_t field_id);
+		void ReadSpecialPositionFixedLengthFieldDataBuffer(field_type_t field_id, size_t read_begin_pos);
+		void ReadSpecialPositionVariableLengthFieldDataBuffer(field_type_t field_id, size_t read_begin_pos);
+		void ReadSpecialPositionFieldOffsetBuffer(field_type_t field_id, size_t read_begin_pos);
+		void ReadFieldMaskBuffer(field_type_t field_id);
 
 		// 字段值获取辅助函数
-		std::string getNowVariableLengthFieldValue(size_t field_id, time_t time);
 		template<typename T>
-		T getFixedLengthFieldValue(size_t field_id, time_t time);
+		std::pair<bool, T> getSpecialPositionFieldValue(field_type_t field_id, field_value_pos_in_columnar_data_t pos, time_t time);
+		std::pair<bool, std::string> getNowVariableLengthFieldValue(field_type_t field_id, time_t time);
+		std::pair<bool, std::string> getVariableLengthFieldValueByPosInColumnarData(field_type_t field_id, field_value_pos_in_columnar_data_t field_value_pos_in_columnar_data, time_t time);
+		template<typename T>
+		std::pair<bool, T> getFixedLengthFieldValue(field_type_t field_id, time_t time);
+		template<typename T>
+		std::pair<bool, T> getFixedLengthFieldValueByPosInColumnarData(field_type_t field_id, field_value_pos_in_columnar_data_t field_value_pos_in_columnar_data, time_t time);
 
 	private:
-		std::shared_ptr<FileReader> reader;
+		FileReader* reader;
 		std::shared_ptr<Options> options;
-		std::shared_ptr<CollectionSchema> schema;
+		std::shared_ptr<CollectionSchema> document_schema;
 
 		// 文件结构信息
 		doc_id_t doc_id_begin;
@@ -130,6 +187,7 @@ namespace BACH
 		size_t doc_count;
 
 		// 文件中各行的偏移量
+		sstable_offset_t tree_structure_offset;
 		sstable_offset_t columnar_data_offset;
 		sstable_offset_t columnar_data_offset_list_offset;
 		sstable_offset_t doc_msg_list_offset;
@@ -186,5 +244,7 @@ namespace BACH
 		std::vector<size_t> field_null_mask_now_pos;
 		std::vector<uint8_t> field_null_mask_now_value;
 		std::vector<uint8_t> field_null_mask_cnt; // 为field_null_mask_now_value计数，因为field_null_mask_now_value是uint8_t类型的，一个uint8_t实际上是8个null掩码，所以需要计数，范围是0～7
+
+		friend class FileManager;
 	};
 }
