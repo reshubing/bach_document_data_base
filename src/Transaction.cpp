@@ -36,12 +36,8 @@ namespace BACH
 		{
 			return MAXDOCID;
 		}
-		auto collection = db->GetCollectionByCollectionId(collection_id);
-		if (!collection) {
-			std::cerr << "Collection not found: " << collection_id << std::endl;
-			return MAXDOCID;
-		}
-		return collection->add_new_document(document, write_epoch);
+		// 使用 MemoryManager 的 PutDocument 方法，这样可以触发内存检查和 flush
+		return db->Memtable->PutDocument(collection_id, document, write_epoch);
 	}
 
 	// todo() 实现
@@ -280,7 +276,7 @@ namespace BACH
 						}
 						while(num > 0) {
 							uint64_t x = bitmap_lca_to_root[disk_results[layer-1].bitmap_lca_to_root_index] & ((-1ULL) >> disk_results[layer-1].bitmap_lca_to_root_index_in_uint64);
-							size_t bit_count = _mm_popcount_u64(x);
+							size_t bit_count = _mm_popcnt_u64(x);
 							if (bit_count >= num) {
 								x <<= disk_results[layer-1].bitmap_lca_to_root_index_in_uint64;
 								while(num > 0) {
@@ -290,7 +286,7 @@ namespace BACH
 									}
 									disk_results[layer-1].bitmap_lca_to_root_index_in_uint64++;
 									if(disk_results[layer-1].bitmap_lca_to_root_index_in_uint64 >= 64) {
-										disk_results[layer-1].one_num_in_bitmap_lca_null_mask += _mm_popcount_u64(disk_results[layer-1].bitmap_lca_null_mask[parser_index][disk_results[layer-1].bitmap_lca_to_root_index]);
+										disk_results[layer-1].one_num_in_bitmap_lca_null_mask += _mm_popcnt_u64(disk_results[layer-1].bitmap_lca_null_mask[parser_index][disk_results[layer-1].bitmap_lca_to_root_index]);
 										disk_results[layer-1].bitmap_lca_to_root_index++;
 										disk_results[layer-1].bitmap_lca_to_root_index_in_uint64 = 0;
 									}
@@ -299,7 +295,7 @@ namespace BACH
 							}
 							else {
 								num -= bit_count;
-								disk_results[layer-1].one_num_in_bitmap_lca_null_mask += _mm_popcount_u64(disk_results[layer-1].bitmap_lca_null_mask[parser_index][disk_results[layer-1].bitmap_lca_to_root_index]);
+								disk_results[layer-1].one_num_in_bitmap_lca_null_mask += _mm_popcnt_u64(disk_results[layer-1].bitmap_lca_null_mask[parser_index][disk_results[layer-1].bitmap_lca_to_root_index]);
 								disk_results[layer-1].bitmap_lca_to_root_index++;
 								disk_results[layer-1].bitmap_lca_to_root_index_in_uint64 = 0;
 							}
@@ -308,14 +304,14 @@ namespace BACH
 						auto bitmap_lca_to_root_begin = std::pair<size_t, size_t>(disk_results[layer-1].bitmap_lca_to_root_index, disk_results[layer-1].bitmap_lca_to_root_index_in_uint64);
 
 						// (field_value_index_begin, field_value_index_end]代表field_value中的区间，因为是1的个数，所以需要减1，因为field_value_index是从0开始的
-						auto field_value_index_begin = disk_results[layer-1].one_num_in_bitmap_lca_null_mask + _mm_popcount_u64(disk_results[layer-1].bitmap_lca_null_mask[parser_index][disk_results[layer-1].bitmap_lca_to_root_index] >> (64 - disk_results[layer-1].bitmap_lca_to_root_index_in_uint64));
+						auto field_value_index_begin = disk_results[layer-1].one_num_in_bitmap_lca_null_mask + _mm_popcnt_u64(disk_results[layer-1].bitmap_lca_null_mask[parser_index][disk_results[layer-1].bitmap_lca_to_root_index] >> (64 - disk_results[layer-1].bitmap_lca_to_root_index_in_uint64));
 
 						// 通过lca_to_root的mask掩码，找到bitmap_lca_to_root的结束位置
 						// 如果下个1在同一个uint64内则遍历这个uint64找下个1的位置，如果下个1不在同一个uint64内则一直遍历直到找到下一个1
 						if ((bitmap_lca_to_root[disk_results[layer-1].bitmap_lca_to_root_index] & ((-1ULL) >> disk_results[layer-1].bitmap_lca_to_root_index_in_uint64)) == 0) {
 							auto now_null_mask = disk_results[layer-1].bitmap_lca_null_mask[parser_index][disk_results[layer-1].bitmap_lca_to_root_index] << disk_results[layer-1].bitmap_lca_to_root_index_in_uint64;
 							auto pos = disk_results[layer-1].bitmap_lca_to_root_index_in_uint64;
-							// disk_results[layer-1].one_num_in_bitmap_lca_null_mask += _mm_popcount_u64(now_null_mask);
+							// disk_results[layer-1].one_num_in_bitmap_lca_null_mask += _mm_popcnt_u64(now_null_mask);
 							while(now_null_mask != 0) {
 								if(now_null_mask & (1ULL << 63)) {
 									bitmap_lca_null_mask_one_positions.push_back(std::make_pair(disk_results[layer-1].bitmap_lca_to_root_index, pos));
@@ -335,7 +331,7 @@ namespace BACH
 									pos++;
 									now_null_mask <<= 1;
 								}
-								// disk_results[layer-1].one_num_in_bitmap_lca_null_mask += _mm_popcount_u64(disk_results[layer-1].bitmap_lca_null_mask[disk_results[layer-1].bitmap_lca_to_root_index]);
+								// disk_results[layer-1].one_num_in_bitmap_lca_null_mask += _mm_popcnt_u64(disk_results[layer-1].bitmap_lca_null_mask[disk_results[layer-1].bitmap_lca_to_root_index]);
 								disk_results[layer-1].bitmap_lca_to_root_index++;
 							}
 						}
@@ -350,7 +346,7 @@ namespace BACH
 							mask <<= 1;
 						}
 						auto bitmap_lca_to_root_end = std::pair<size_t, size_t>(disk_results[layer-1].bitmap_lca_to_root_index, disk_results[layer-1].bitmap_lca_to_root_index_in_uint64);
-						// auto field_value_index_end = disk_results[layer-1].one_num_in_bitmap_lca_null_mask + _mm_popcount_u64(disk_results[layer-1].bitmap_lca_null_mask[disk_results[layer-1].bitmap_lca_to_root_index] >> (63 - disk_results[layer-1].bitmap_lca_to_root_index_in_uint64));
+						// auto field_value_index_end = disk_results[layer-1].one_num_in_bitmap_lca_null_mask + _mm_popcnt_u64(disk_results[layer-1].bitmap_lca_null_mask[disk_results[layer-1].bitmap_lca_to_root_index] >> (63 - disk_results[layer-1].bitmap_lca_to_root_index_in_uint64));
 						auto field_value_index_end = field_value_index_begin + bitmap_lca_null_mask_one_positions.size();
 						disk_results[layer-1].bitmap_lca_to_root_index_in_uint64 ++;
 						if(disk_results[layer-1].bitmap_lca_to_root_index_in_uint64 >= 64) {
@@ -359,7 +355,7 @@ namespace BACH
 						}
 						// 根据(field_value_index_begin,field_value_index_end]获取lca_value并更新lca_values_map
 						for (size_t j = 0; j < bitmap_lca_null_mask_one_positions.size(); ++j) {
-							uint8_t lca_value = parser->getSpecialPositionFieldValue(lca_field_id, j + field_value_index_begin - 1, read_epoch);
+							auto [not_deleted, lca_value] = parser->getSpecialPositionFieldValue<uint8_t>(lca_field_id, j + field_value_index_begin - 1, read_epoch);
 							lca_value_related_lca_index_in_disk[layer-1][lca_value] = bitmap_lca_null_mask_one_positions[j];
 							// 找到lca_value后，更新lca_values_map，lca_values_map是互通各个disk层以及内存层的过滤结果的
 							bool& target = lca_values_map[lca_value];
@@ -465,8 +461,9 @@ namespace BACH
 			auto shard = shard_index == 0 ? collection->get_active_shard() : collection->get_inactive_shard();
 			bool lca_is_filter[256] = {false};
 			size_t begin = shard_index == 0 ? 0 : memory_lca_node_info.lca_index_ranges[shard_index - 1][memory_lca_node_info.doc_ids[shard_index - 1].size()];
+			size_t end = begin;  // Move end declaration outside the loop
 			for (size_t i = 0; i < memory_lca_node_info.doc_ids[shard_index].size(); i++) {
-				size_t end = memory_lca_node_info.lca_index_ranges[shard_index][i];
+				end = memory_lca_node_info.lca_index_ranges[shard_index][i];
 				auto doc_index = memory_lca_node_info.doc_ids[shard_index][i].second;
 				auto entry = shard->doc_pool[doc_index];
 				if (!entry.deleted) {
@@ -520,11 +517,11 @@ namespace BACH
 		}
 	}
 
-	// 显式实例化模板函数
-	template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<uint8_t>;
-	template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<int32_t>;
-	template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<int64_t>;
-	template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<double>;
-	template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<std::string>;
+	// // 显式实例化模板函数
+	// template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<uint8_t>;
+	// template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<int32_t>;
+	// template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<int64_t>;
+	// template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<double>;
+	// template std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> Transaction::filter_from_x_to_y<std::string>;
 
 }

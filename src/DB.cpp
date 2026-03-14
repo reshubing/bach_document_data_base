@@ -66,7 +66,8 @@ namespace BACH
 
 	collection_id_t DB::AddCollection(const std::string& collection_name, const CollectionSchema& collection_schema)
 	{
-		return collection_manager->add_collection(collection_name, collection_schema);
+		// 通过 MemoryManager 添加 collection，这样两者共享同一个 collection_manager
+		return Memtable->AddCollection(collection_name, collection_schema);
 	}
 
 	void DB::UpdateCollection(const std::string& collection_name, const CollectionSchema& collection_schema)

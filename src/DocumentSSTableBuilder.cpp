@@ -145,8 +145,8 @@ namespace BACH
 				tree_high--;
 				if (l == r) {
 					mask_list[field_id].push_back(tree_high);
-				} else if (dp.find(l << 16 + r) == dp.end()) {
-					auto x = l << 16 + r;
+				} else if (dp.find((l << 16) + r) == dp.end()) {
+					auto x = (l << 16) + r;
 					while(fa_point_list[l] != fa_point_list[r]){
 						l =	fa_point_list[l];
 						r = fa_point_list[r];
@@ -154,8 +154,8 @@ namespace BACH
 					}
 					dp[x] = tree_high;
 					mask_list[field_id].push_back(tree_high);
-				} else {	
-					mask_list[field_id].push_back(dp[l << 16 + r]);
+				} else {
+					mask_list[field_id].push_back(dp[(l << 16) + r]);
 				}
 			}
 			prev_same_field_type_pos_in_json_pool[field_id] = node_idx;
@@ -197,16 +197,16 @@ namespace BACH
 				l = fa_point_list[l];
 				r = fa_point_list[r];
 				tree_high --;
-				if (dp.find(l << 16 + r) == dp.end()) {
+				if (dp.find((l << 16) + r) == dp.end()) {
 					while(fa_point_list[l] != fa_point_list[r]){
 						l =	fa_point_list[l];
 						r = fa_point_list[r];
 						tree_high--;
 					}
-					dp[prev_same_field_type_pos_in_json_pool[field_id] << 16 + node_idx] = tree_high;
+					dp[(prev_same_field_type_pos_in_json_pool[field_id] << 16) + node_idx] = tree_high;
 					mask_list[field_id].push_back(tree_high);
 				} else {
-					mask_list[field_id].push_back(dp[l << 16 + r]);
+					mask_list[field_id].push_back(dp[(l << 16) + r]);
 				}
 			}
 			prev_same_field_type_pos_in_json_pool[field_id] = node_idx;

@@ -151,6 +151,16 @@ namespace BACH
 		 */
 		size_t incrementAndGetNowDocTreeStructureIndex() { return now_doc_tree_structure_index++; }
 
+		/**
+		 * 获取指定位置的固定长度字段值（用于Transaction）
+		 * @param field_id 字段索引
+		 * @param pos 列存数据位置
+		 * @param time 时间戳
+		 * @return 字段值
+		 */
+		template<typename T>
+		std::pair<bool, T> getSpecialPositionFieldValue(field_type_t field_id, field_value_pos_in_columnar_data_t pos, time_t time);
+
 	private:
 		// 缓冲读取函数
 		void ReadDocMsgListBuffer();
@@ -167,8 +177,6 @@ namespace BACH
 		void ReadFieldMaskBuffer(field_type_t field_id);
 
 		// 字段值获取辅助函数
-		template<typename T>
-		std::pair<bool, T> getSpecialPositionFieldValue(field_type_t field_id, field_value_pos_in_columnar_data_t pos, time_t time);
 		std::pair<bool, std::string> getNowVariableLengthFieldValue(field_type_t field_id, time_t time);
 		std::pair<bool, std::string> getVariableLengthFieldValueByPosInColumnarData(field_type_t field_id, field_value_pos_in_columnar_data_t field_value_pos_in_columnar_data, time_t time);
 		template<typename T>

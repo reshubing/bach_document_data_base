@@ -7,7 +7,7 @@ namespace BACH
 {
 	// DocumentShard实现
 	DocumentShard::DocumentShard(collection_id_t coll_id, shard_id_t s_id)
-			: collection_id(coll_id), shard_id(s_id), memory_usage(0), immutable(false)
+			: collection_id(coll_id), shard_id(s_id), memory_usage(0), immutable(false), max_time(0)
 	{
 		doc_id2pool_index = folly::ConcurrentSkipList<std::pair<doc_id_t, idx_t>, DocumentIdComparator>::createInstance();
 	}
@@ -39,7 +39,13 @@ namespace BACH
 	}
 
 	DocumentEntryParser* ShardParser::get_entry_parser(doc_id_t doc_id) {
-		if (current_it->first == doc_id) {
+		// Check if accessor and shard are valid
+		if (!accessor || !shard) {
+			return nullptr;
+		}
+
+		// Check if current iterator is valid and pointing to the right doc_id
+		if (current_it != accessor->end() && current_it->first == doc_id) {
 			return new DocumentEntryParser(&shard->doc_pool[current_it->second], schema);
 		}
 		// 使用跳表查找文档
@@ -52,6 +58,9 @@ namespace BACH
 	{
 		schema = nullptr;  // 默认无schema
 		primary_index = std::make_shared<PrimaryKeyIndex>();
+		// 初始化两个shard
+		active_shards[0] = std::make_shared<DocumentShard>(id, 0);
+		active_shards[1] = std::make_shared<DocumentShard>(id, 1);
 	}
 
 

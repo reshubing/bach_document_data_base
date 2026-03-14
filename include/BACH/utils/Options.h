@@ -12,9 +12,6 @@ namespace BACH
 	{
 		std::string STORAGE_DIR = "./output/db_storage";
 
-		// 内存配置（总内存大小限制）
-		size_t TOTAL_MEMORY_LIMIT = 4 * 1024 * 1024 * 1024; // 内存最大限制是4GB
-
 		// 内存配置（双缓冲机制）
 		size_t MEMTABLE_SIZE = 128 * 1024 * 1024;  // 单个memtable大小：128MB
 		size_t MEMTABLE_COUNT = 2;                 // 双缓冲：2个memtable

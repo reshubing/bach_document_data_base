@@ -6,21 +6,20 @@
 
 namespace BACH
 {
-	MemoryManager::MemoryManager(DB* _db) : db(_db), total_memory_usage(0)
+	MemoryManager::MemoryManager(DB* _db) : db(_db)
 	{
 		// 设置双缓冲内存限制
 		single_memtable_limit = db->options->MEMTABLE_SIZE;  // 128MB
-		total_memory_limit = db->options->TOTAL_MEMORY_LIMIT;  // 总内存限制,包括了所有的collection的内存花销
 	}
 
 	collection_id_t MemoryManager::AddCollection(const std::string& collection_name, const CollectionSchema& collection_schema)
 	{
-		return collection_manager.add_collection(collection_name, collection_schema);
+		return db->collection_manager->add_collection(collection_name, collection_schema);
 	}
 
 	doc_id_t MemoryManager::PutDocument(collection_id_t collection_id, const document_t& document, time_t now_time)
 	{
-		auto collection = collection_manager.get_collection(collection_id);
+		auto collection = db->collection_manager->get_collection(collection_id);
 		if (!collection) {
 			return 0; // 集合不存在
 		}
@@ -32,22 +31,17 @@ namespace BACH
 			// 切换到另一个shard
 			switch_active_shard(collection);
 			active_shard = collection->get_active_shard();
+
 		}
 
 		doc_id_t doc_id = collection->add_new_document(document, now_time);
-
-		// 更新内存使用量
-		total_memory_usage += document.size() + sizeof(DocumentEntry);
-
-		// 检查内存压力
-		check_memory_pressure();
 
 		return doc_id;
 	}
 
 	std::shared_ptr<document_t> MemoryManager::GetDocument(collection_id_t collection_id, doc_id_t doc_id, time_t now_time)
 	{
-		auto collection = collection_manager.get_collection(collection_id);
+		auto collection = db->collection_manager->get_collection(collection_id);
 		if (!collection) {
 			return nullptr;
 		}
@@ -57,17 +51,12 @@ namespace BACH
 
 	void MemoryManager::DeleteDocument(collection_id_t collection_id, const PrimaryKeyValue& primary_key, time_t now_time)
 	{
-		auto collection = collection_manager.get_collection(collection_id);
+		auto collection = db->collection_manager->get_collection(collection_id);
 		if (!collection) {
 			return;
 		}
 
 		collection->delete_document(primary_key, now_time);
-
-		// 更新内存使用量
-		total_memory_usage += sizeof(DocumentEntry);
-
-		check_memory_pressure();
 	}
 
 	bool MemoryManager::should_switch_shard(std::shared_ptr<DocumentShard> shard)
@@ -102,29 +91,6 @@ namespace BACH
 		std::swap(collection->active_shards[0], collection->active_shards[1]);
 	}
 
-	void MemoryManager::check_memory_pressure()
-	{
-		size_t current_usage = total_memory_usage.load();
-
-		// 如果总内存使用量超过了总限制，触发flush
-		if (current_usage >= total_memory_limit)
-		{
-			auto collections = collection_manager.get_all_collections();
-			for (const auto& collection : collections)
-			{
-				std::shared_lock<std::shared_mutex> collection_lock(collection->mutex);
-				auto active_shard = collection->get_active_shard();
-
-				// 检查active shard是否需要flush
-				if (should_switch_shard(active_shard))
-				{
-					// 释放collection_lock以避免死锁
-					collection_lock.unlock();
-					switch_active_shard(collection);
-				}
-			}
-		}
-	}
 
 	// Level 0 有多个互相不重叠的 SSTable ：Memtable 落盘时直接与 Level 0 中与Memtable范围重叠的 SSTable 合并
 	void MemoryManager::flush_shard_with_level0_merge(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id)
@@ -139,7 +105,7 @@ namespace BACH
 		}
 
 		// 获取集合信息
-		auto collection = collection_manager.get_collection(shard->collection_id);
+		auto collection = db->collection_manager->get_collection(shard->collection_id);
 		if (!collection) {
 			throw std::runtime_error("Collection not found: " + std::to_string(shard->collection_id));
 		}
@@ -151,7 +117,6 @@ namespace BACH
 		{
 			std::shared_lock<std::shared_mutex> lock(shard->mutex);
 			if (shard->doc_id2pool_index->empty()) {
-				total_memory_usage -= shard->memory_usage;
 				return; // 空shard，不需要flush
 			}
 		}
@@ -166,7 +131,6 @@ namespace BACH
 		{
 			std::shared_lock<std::shared_mutex> lock(shard->mutex);
 			if (shard->doc_id2pool_index->empty()) {
-				total_memory_usage -= shard->memory_usage;
 				return;
 			}
 		}

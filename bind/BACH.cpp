@@ -14,18 +14,14 @@ namespace bach
 	{
 		return std::make_unique<BACH::Transaction>(db->BeginReadOnlyTransaction());
 	}
+	Transaction::Transaction(std::unique_ptr<BACH::Transaction> _txn) :
+		txn(std::move(_txn)) {}
+	Transaction::~Transaction() = default;
+	doc_id_t Transaction::AddDocument(collection_id_t collection_id)
+	{
+		return txn->AddDocument(collection_id, "");
+	}
 	// void DB::AddVertexLabel(std::string label)
-	// {
-	// 	db->AddVertexLabel(label);
-	// }
-	// void DB::AddEdgeLabel(std::string label,
-	// 	std::string src_label, std::string dst_label)
-	// {
-	// 	db->AddEdgeLabel(label, src_label, dst_label);
-	// }
-	// Transaction::Transaction(std::unique_ptr<BACH::Transaction> _txn) :
-	// 	txn(std::move(_txn)) {}
-	// Transaction::~Transaction() = default;
 	// vertex_t Transaction::AddVertex(label_t label)
 	// {
 	// 	return txn->AddVertex(label);

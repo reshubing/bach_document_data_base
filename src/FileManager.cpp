@@ -546,8 +546,8 @@ namespace BACH {
 				tree_high--;
 				if (l == r) {
 					lca_list[field_id].push_back(tree_high);
-				} else if (dp.find(l << 16 + r) == dp.end()) {
-					auto x = l << 16 + r;
+				} else if (dp.find((l << 16) + r) == dp.end()) {
+					auto x = (l << 16) + r;
 					while(fa_point_list[l] != fa_point_list[r]){
 						l =	fa_point_list[l];
 						r = fa_point_list[r];
@@ -555,8 +555,8 @@ namespace BACH {
 					}
 					dp[x] = tree_high;
 					lca_list[field_id].push_back(tree_high);
-				} else {	
-					lca_list[field_id].push_back(dp[l << 16 + r]);
+				} else {
+					lca_list[field_id].push_back(dp[(l << 16) + r]);
 				}
 			}
 			prev_same_field_type_pos_in_json_pool[field_id] = node_idx;	
@@ -576,10 +576,10 @@ namespace BACH {
 						r = fa_point_list[r];
 						tree_high--;
 					}
-					dp[prev_same_field_type_pos_in_json_pool[field_id] << 16 + node_idx] = tree_high;
+					dp[(prev_same_field_type_pos_in_json_pool[field_id] << 16) + node_idx] = tree_high;
 					lca_list[field_id].push_back(tree_high);
 				} else {
-					lca_list[field_id].push_back(dp[l << 16 + r]);
+					lca_list[field_id].push_back(dp[(l << 16) + r]);
 				}
 			}
 			prev_same_field_type_pos_in_json_pool[field_id] = node_idx;
@@ -656,7 +656,9 @@ namespace BACH {
 			columnar_data_counts.resize(collection_schema->fields.size(), 0);
 			field_value_list.resize(collection_schema->fields.size());
 			lca_list.clear();
+			lca_list.resize(collection_schema->fields.size());
 			null_mask_list.clear();
+			null_mask_list.resize(collection_schema->fields.size());
 			sstable_size = 0;
 			auto label_id = compaction.label_id;
 			auto file_id = GetFileID(label_id, compaction.target_level);
@@ -1271,5 +1273,10 @@ namespace BACH {
 		}
 
 		new_sstable_doc_tree_structure[new_sstable_doc_tree_structure_size] = child_node_count;
+	}
+
+	// Clean up entry_parser if it was allocated
+	if (entry_parser != nullptr) {
+		delete entry_parser;
 	}
 }

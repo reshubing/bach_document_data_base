@@ -288,25 +288,54 @@ namespace BACH
 			case FieldType::ARRAY:
 			case FieldType::BINARY: {
 				// 变长数据：需要读取offset表和实际数据，返回std::string
-				return getNowVariableLengthFieldValue(field_id, time);
+				if constexpr (std::is_same_v<T, std::string>) {
+					return getNowVariableLengthFieldValue(field_id, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::INT64: {
-				return getFixedLengthFieldValue<int64_t>(field_id, time);
+				if constexpr (std::is_same_v<T, int64_t>) {
+					return getFixedLengthFieldValue<int64_t>(field_id, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::INT32: {
-				return getFixedLengthFieldValue<int32_t>(field_id, time);
+				if constexpr (std::is_same_v<T, int32_t>) {
+					return getFixedLengthFieldValue<int32_t>(field_id, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::DOUBLE: {
-				return getFixedLengthFieldValue<double>(field_id, time);
+				if constexpr (std::is_same_v<T, double>) {
+					return getFixedLengthFieldValue<double>(field_id, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::BOOL: {
-				return getFixedLengthFieldValue<bool>(field_id, time);
+				if constexpr (std::is_same_v<T, bool>) {
+					return getFixedLengthFieldValue<bool>(field_id, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::TIMESTAMP: {
-				return getFixedLengthFieldValue<int64_t>(field_id, time);
+				if constexpr (std::is_same_v<T, int64_t>) {
+					return getFixedLengthFieldValue<int64_t>(field_id, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
-			case FieldType::UINT8: {
-				return getFixedLengthFieldValue<uint8_t>(field_id, time);
+			case FieldType::UINT8:
+			case FieldType::GROUP: {
+				if constexpr (std::is_same_v<T, uint8_t>) {
+					return getFixedLengthFieldValue<uint8_t>(field_id, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			default:
 				if constexpr (std::is_same_v<T, std::string>) {
@@ -327,31 +356,60 @@ namespace BACH
 		}
 
 		FieldType field_type = document_schema->fields[field_id].type;
-		
+
 		switch (field_type) {
 			case FieldType::STRING:
 			case FieldType::ARRAY:
 			case FieldType::BINARY: {
 				// 变长字段：调用getVariableLengthFieldValueByPosInColumnarData
-				return getVariableLengthFieldValueByPosInColumnarData(field_id, pos, time);
+				if constexpr (std::is_same_v<T, std::string>) {
+					return getVariableLengthFieldValueByPosInColumnarData(field_id, pos, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::INT64: {
-				return getFixedLengthFieldValueByPosInColumnarData<int64_t>(field_id, pos, time);
+				if constexpr (std::is_same_v<T, int64_t>) {
+					return getFixedLengthFieldValueByPosInColumnarData<int64_t>(field_id, pos, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::INT32: {
-				return getFixedLengthFieldValueByPosInColumnarData<int32_t>(field_id, pos, time);
+				if constexpr (std::is_same_v<T, int32_t>) {
+					return getFixedLengthFieldValueByPosInColumnarData<int32_t>(field_id, pos, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::DOUBLE: {
-				return getFixedLengthFieldValueByPosInColumnarData<double>(field_id, pos, time);
+				if constexpr (std::is_same_v<T, double>) {
+					return getFixedLengthFieldValueByPosInColumnarData<double>(field_id, pos, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::BOOL: {
-				return getFixedLengthFieldValueByPosInColumnarData<bool>(field_id, pos, time);
+				if constexpr (std::is_same_v<T, bool>) {
+					return getFixedLengthFieldValueByPosInColumnarData<bool>(field_id, pos, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			case FieldType::TIMESTAMP: {
-				return getFixedLengthFieldValueByPosInColumnarData<int64_t>(field_id, pos, time);
+				if constexpr (std::is_same_v<T, int64_t>) {
+					return getFixedLengthFieldValueByPosInColumnarData<int64_t>(field_id, pos, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
-			case FieldType::UINT8: {
-				return getFixedLengthFieldValueByPosInColumnarData<uint8_t>(field_id, pos, time);
+			case FieldType::UINT8:
+			case FieldType::GROUP: {
+				if constexpr (std::is_same_v<T, uint8_t>) {
+					return getFixedLengthFieldValueByPosInColumnarData<uint8_t>(field_id, pos, time);
+				} else {
+					return std::make_pair(false, T{});
+				}
 			}
 			default: {
 				return std::make_pair(false, T{});
@@ -973,4 +1031,22 @@ namespace BACH
 
 		return std::move(bitmap_y);
 	}
+
+	// 获取指定doc_id的文档条目（简化实现，仅用于内存层测试）
+	std::shared_ptr<DocumentEntry> DocumentSSTableParser::getDocumentEntry(doc_id_t doc_id)
+	{
+		// TODO: 实现完整的从SSTable读取DocumentEntry的逻辑
+		// 当前仅支持内存层，磁盘层的文档查询待实现
+		return nullptr;
+	}
+
+	// 显式实例化模板函数
+	template std::pair<bool, bool> DocumentSSTableParser::getNextFieldValue<bool>(field_type_t, time_t);
+	template std::pair<bool, uint8_t> DocumentSSTableParser::getNextFieldValue<uint8_t>(field_type_t, time_t);
+	template std::pair<bool, int32_t> DocumentSSTableParser::getNextFieldValue<int32_t>(field_type_t, time_t);
+	template std::pair<bool, int64_t> DocumentSSTableParser::getNextFieldValue<int64_t>(field_type_t, time_t);
+	template std::pair<bool, double> DocumentSSTableParser::getNextFieldValue<double>(field_type_t, time_t);
+	template std::pair<bool, std::string> DocumentSSTableParser::getNextFieldValue<std::string>(field_type_t, time_t);
+
+	template std::pair<bool, uint8_t> DocumentSSTableParser::getSpecialPositionFieldValue<uint8_t>(field_type_t, field_value_pos_in_columnar_data_t, time_t);
 }
