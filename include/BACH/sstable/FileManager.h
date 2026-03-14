@@ -94,6 +94,7 @@ namespace BACH
 		std::vector<      // collection_id，每个文档一个lsm树
 			std::vector<  // level
 			idx_t>> FileNumList;  // 每层的文件计数器
+		std::mutex MergeMutex;  // 保护合并操作的互斥锁
 
 		size_t sstable_size; // 用来记录当前的sstable的大小(粗略估计，只计算树结构和field value的值的大小，不加掩码大小)
 		std::vector<std::vector<std::pair<bool, FieldValue>>> field_value_list;

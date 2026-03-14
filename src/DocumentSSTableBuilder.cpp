@@ -447,7 +447,16 @@ namespace BACH
 	}
 	sul::dynamic_bitset<>* DocumentSSTableBuilder::GetSSTableDocBitmap()
 	{
-		auto bitmap = new sul::dynamic_bitset<>();
+		// 找到最大的doc_id，以便正确设置bitmap的大小
+		doc_id_t max_doc_id = doc_id_list.back(); 
+		// for (size_t i = 0; i < doc_id_list.size(); i++) {
+		// 	if (doc_id_list[i] > max_doc_id) {
+		// 		max_doc_id = doc_id_list[i];
+		// 	}
+		// }
+
+		// 创建bitmap，大小为max_doc_id + 1
+		auto bitmap = new sul::dynamic_bitset<>(max_doc_id + 1);
 		for (size_t i = 0; i < doc_id_list.size(); i++) {
 			bitmap->set(doc_id_list[i]);
 		}

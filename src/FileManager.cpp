@@ -38,6 +38,9 @@ namespace BACH {
 	//把多个文件归并后生成一个新的文件，然后生成新的Version并将current_version指向这个新的version，然后旧的version如果ref为0就删除这个version并将这个version对应的文件的ref减1，如果文件ref为0则物理删除
 	//合并多个sstable，对每个文件依次读取树结构，然后通过先判断是否为同一个doc_id，如果是同一个doc_id，则进行树归并。
 	VersionEdit* FileManager::MergeSSTable(Compaction& compaction) {
+		// 获取合并锁，防止多个线程同时修改成员变量
+		std::lock_guard<std::mutex> lock(MergeMutex);
+
 		VersionEdit* edit = new VersionEdit();
 		// 从collection获取schema
 		auto collection = db->collection_manager->get_collection(compaction.label_id);
@@ -176,9 +179,11 @@ namespace BACH {
 			// 落盘文件信息
 			file_writer->flush();
 
-			// todo() 整理整个新的sstable的文件信息
+			// 整理整个新的sstable的文件信息
 			temp_file_metadata->doc_id_e = doc_id_e;
-			temp_file_metadata->filter = sst_builder->GetSSTableDocBitmap(); //获取布隆过滤器filter
+			// 暂时用不到布隆过滤器，先不管
+			temp_file_metadata->filter = nullptr;
+			// temp_file_metadata->filter = sst_builder->GetSSTableDocBitmap(); //获取布隆过滤器filter
 			delete sst_builder;
 			temp_file_metadata->file_size = file_writer->file_size();
 
@@ -237,6 +242,7 @@ namespace BACH {
 			new_sstable_doc_metadata.clear();
 			fa_point_list.clear();
 			prev_same_field_type_pos_in_json_pool.clear();
+			prev_same_field_type_pos_in_json_pool.resize(collection_schema->fields.size(), 0);
 			dp.clear();
 			
 			new_sstable_doc_metadata.push_back(std::make_pair(0, 0)); // 头节点是个虚拟节点，理论上不需要存，但是为了方便不易错以及把 new_sstable_doc_tree_structure 和 new_sstable_doc_metadata 一对一对齐，所以加了个空的当填充物
@@ -334,7 +340,12 @@ namespace BACH {
 		size_t new_sstable_doc_tree_structure_size = new_sstable_doc_tree_structure.size();
 		new_sstable_doc_tree_structure.push_back(0); // 先占个位置
 		for (size_t i = 0; i < parser_ids.size(); i++) {
-			auto now_parser = parsers[parser_ids[i]];
+			// 边界检查
+			if (parser_ids[i] >= parsers.size()) {
+				// 跳过无效的parser索引
+				continue;
+			}
+			auto& now_parser = parsers[parser_ids[i]];
 			size_t old_index = now_parser.incrementAndGetNowDocTreeStructureIndex();
 			counts[parser_ids[i]] = now_parser.getNowDocTreeStructure()[old_index];
 			auto now_field_id = now_parser.getNowDocMetadata()[now_parser.getNowDocTreeStructureIndex()].first;
@@ -374,7 +385,7 @@ namespace BACH {
 			q.pop();
 			child_node_count ++;
 			
-			auto now_parser = parsers[info.parser_id_in_parsers];
+			auto& now_parser = parsers[info.parser_id_in_parsers];
 
 			// 说明当前已经遍历到叶子节点了
 			if (collection_schema->is_leaf[info.field_id]) {
@@ -425,7 +436,7 @@ namespace BACH {
 				}
 
 				for (auto& info : same_field_type_and_value_info) {
-					auto now_parser = parsers[info.parser_id_in_parsers];
+					auto& now_parser = parsers[info.parser_id_in_parsers];
 					now_parser.incrementAndGetNowDocTreeStructureIndex(); // 树结构指示的当前节点已经处理完了，所以到达下一个节点
 					counts[info.parser_id_in_parsers] --; // 计数器减一，如果减到0，则说明当前递归下的这个parser的所有孩子节点都已经处理完了
 					if(counts[info.parser_id_in_parsers] == 0) {
@@ -491,7 +502,7 @@ namespace BACH {
 				}
 				merging_tree(parsers, file_ids, next_to_merge_parser_ids, time);
 				for (auto& parser_id : next_to_merge_parser_ids) {
-					auto now_parser = parsers[parser_id];
+					auto& now_parser = parsers[parser_id];
 					counts[parser_id] --; // 计数器减一，如果减到0，则说明当前递归下的这个parser的所有孩子节点都已经处理完了
 					if(counts[parser_id] == 0) {
 						continue;
@@ -534,13 +545,27 @@ namespace BACH {
 
 	// 当前遍历到了node_idx节点，是field_id类型的字段，需要找这个节点与之前相同字段类型的节点的LCA
 	void FileManager::find_lca(field_type_t field_id, size_t node_idx) {
+		// 边界检查
+		if (field_id >= collection_schema->fields.size() ||
+			node_idx >= fa_point_list.size()) {
+			return;  // 越界，直接返回
+		}
+
 		if (collection_schema->is_leaf[field_id]) { // 如果是叶子节点
 			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) { // 如果之前没有这个字段类型，说明上个此字段类型在前面的其他json串中
 				lca_list[field_id].push_back(0);
 			} else {
-				uint16_t l = prev_same_field_type_pos_in_json_pool[field_id];
-				uint16_t r = node_idx;
+				size_t l = prev_same_field_type_pos_in_json_pool[field_id];
+				size_t r = node_idx;
 				uint8_t tree_high = collection_schema->high[field_id];
+
+				// 边界检查
+				if (l >= fa_point_list.size() || r >= fa_point_list.size()) {
+					lca_list[field_id].push_back(0);
+					prev_same_field_type_pos_in_json_pool[field_id] = node_idx;
+					return;
+				}
+
 				l = fa_point_list[l];
 				r = fa_point_list[r];
 				tree_high--;
@@ -559,18 +584,26 @@ namespace BACH {
 					lca_list[field_id].push_back(dp[(l << 16) + r]);
 				}
 			}
-			prev_same_field_type_pos_in_json_pool[field_id] = node_idx;	
+			prev_same_field_type_pos_in_json_pool[field_id] = node_idx;
 		} else { // 如果是非叶子节点
 			if (prev_same_field_type_pos_in_json_pool[field_id] == 0) {
 				lca_list[field_id].push_back(0);
 			} else {
-				uint16_t l = prev_same_field_type_pos_in_json_pool[field_id];
-				uint16_t r = node_idx;
+				size_t l = prev_same_field_type_pos_in_json_pool[field_id];
+				size_t r = node_idx;
 				uint8_t tree_high = collection_schema->high[field_id];
+
+				// 边界检查
+				if (l >= fa_point_list.size() || r >= fa_point_list.size()) {
+					lca_list[field_id].push_back(0);
+					prev_same_field_type_pos_in_json_pool[field_id] = node_idx;
+					return;
+				}
+
 				l = fa_point_list[l];
 				r = fa_point_list[r];
 				tree_high --;
-				if (dp.find(l << 16 + r) == dp.end()) {
+				if (dp.find((l << 16) + r) == dp.end()) {
 					while(fa_point_list[l] != fa_point_list[r]){
 						l =	fa_point_list[l];
 						r = fa_point_list[r];
@@ -626,6 +659,9 @@ namespace BACH {
 	// 完全复用MergeSSTable的逻辑，只是用ShardParser适配器替换SSTable parser
 	VersionEdit* FileManager::MergeMemtableWithLevel0(Compaction& compaction)
 	{
+		// 获取合并锁，防止多个线程同时修改成员变量
+		std::lock_guard<std::mutex> lock(MergeMutex);
+
 		VersionEdit* edit = new VersionEdit();
 		// 从collection获取schema
 		auto collection = db->collection_manager->get_collection(compaction.label_id);
@@ -764,8 +800,10 @@ namespace BACH {
 			// 落盘文件信息
 			file_writer->flush();
 
-			// todo() 整理整个新的sstable的文件信息
-			temp_file_metadata->filter = sst_builder->GetSSTableDocBitmap(); //获取布隆过滤器filter
+			// 整理整个新的sstable的文件信息
+			// 暂时用不到布隆过滤器，先不管
+			temp_file_metadata->filter = nullptr;
+			// temp_file_metadata->filter = sst_builder->GetSSTableDocBitmap(); //获取布隆过滤器filter
 			delete sst_builder;
 			temp_file_metadata->file_size = file_writer->file_size();
 
@@ -789,7 +827,7 @@ namespace BACH {
 		}
 
 		// Shard parser索引（不在parsers中，单独处理）
-		const size_t shard_parser_idx = SIZE_MAX;  // 用特殊值表示shard
+		const size_t shard_parser_idx = parsers.size();  // 使用parsers.size()作为shard的索引
 
 		// 创建ShardParser来访问shard的文档
 		ShardParser shard_parser(compaction.Persistence, collection_schema);
@@ -831,6 +869,7 @@ namespace BACH {
 			new_sstable_doc_metadata.clear();
 			fa_point_list.clear();
 			prev_same_field_type_pos_in_json_pool.clear();
+			prev_same_field_type_pos_in_json_pool.resize(collection_schema->fields.size(), 0);
 			dp.clear();
 
 			new_sstable_doc_metadata.push_back(std::make_pair(0, 0)); // 头节点是个虚拟节点，理论上不需要存，但是为了方便不易错以及把 new_sstable_doc_tree_structure 和 new_sstable_doc_metadata 一对一对齐，所以加了个空的当填充物
@@ -850,6 +889,8 @@ namespace BACH {
 				auto entry_parser = shard_parser.get_entry_parser(doc.doc_id);
 				merging_tree_with_shard(parsers, file_ids, parser_ids, entry_parser,
 					shard_parser_idx, doc.doc_id, compaction.time);
+				// 手动删除entry_parser，因为它是由get_entry_parser新分配的
+				delete entry_parser;
 			}
 			else {
 				// 只有original_file_list：进行正常的树归并
@@ -920,7 +961,6 @@ namespace BACH {
 		doc_id_t doc_id,
 		time_t time)
 	{
-
 		if (entry_parser == nullptr) {
 			// 如果shard中没有这个doc_id，直接使用original_file_list的数据
 			merging_tree(parsers, file_ids, parser_ids, time);
@@ -944,6 +984,13 @@ namespace BACH {
 				// 处理shard parser
 				counts[parser_id] = entry_parser->getCurrentChildCount();
 				auto now_field_id = entry_parser->getCurrentFieldId();
+
+				// 边界检查
+				if (now_field_id >= collection_schema->fields.size() ||
+					now_field_id >= collection_schema->is_leaf.size()) {
+					// 跳过无效的field_id
+					continue;
+				}
 
 				if (collection_schema->is_leaf[now_field_id]) {
 					TreePointInformation info{
@@ -1045,6 +1092,11 @@ namespace BACH {
 					auto now_info = same_field_type_and_value_info[i];
 					auto now_is_shard = (now_info.parser_id_in_parsers == shard_parser_idx);
 
+					// 边界检查
+					if (now_info.field_id >= collection_schema->fields.size()) {
+						continue;  // 跳过无效的field_id
+					}
+
 					if (i == max_file_id_index) {
 						if (!now_info.is_null) {
 							columnar_data_correspond_parser_id_list[now_info.field_id].push_back(now_info.parser_id_in_parsers);
@@ -1122,7 +1174,7 @@ namespace BACH {
 							q.push(next_info);
 						}
 					} else {
-						auto now_parser = parsers[info.parser_id_in_parsers];
+						auto& now_parser = parsers[info.parser_id_in_parsers];
 						auto now_field_id = now_parser.getNowDocMetadata()[now_parser.getNowDocTreeStructureIndex()].first;
 
 						if (collection_schema->is_leaf[now_field_id]) {
@@ -1157,6 +1209,12 @@ namespace BACH {
 				next_to_merge_parser_ids.push_back(info.parser_id_in_parsers);
 
 				if (!info.is_null) {
+					// 边界检查
+					if (info.field_id >= collection_schema->fields.size()) {
+						// 跳过无效的field_id
+						continue;
+					}
+
 					columnar_data_correspond_parser_id_list[info.field_id].push_back(info.parser_id_in_parsers);
 					columnar_data_is_deleted[info.field_id].push_back(false);
 					null_mask_list[info.field_id].push_back(true);
@@ -1239,7 +1297,7 @@ namespace BACH {
 							q.push(next_info);
 						}
 					} else {
-						auto now_parser = parsers[parser_id];
+						auto& now_parser = parsers[parser_id];
 						auto now_field_id = now_parser.getNowDocMetadata()[now_parser.getNowDocTreeStructureIndex()].first;
 
 						if (collection_schema->is_leaf[now_field_id]) {
@@ -1273,10 +1331,5 @@ namespace BACH {
 		}
 
 		new_sstable_doc_tree_structure[new_sstable_doc_tree_structure_size] = child_node_count;
-	}
-
-	// Clean up entry_parser if it was allocated
-	if (entry_parser != nullptr) {
-		delete entry_parser;
 	}
 }

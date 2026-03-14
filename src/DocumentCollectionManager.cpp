@@ -46,10 +46,19 @@ namespace BACH
 
 		// Check if current iterator is valid and pointing to the right doc_id
 		if (current_it != accessor->end() && current_it->first == doc_id) {
+			// Validate the pool index is within bounds
+			if (current_it->second >= shard->doc_pool.size()) {
+				return nullptr;
+			}
 			return new DocumentEntryParser(&shard->doc_pool[current_it->second], schema);
 		}
+
 		// 使用跳表查找文档
-		return new DocumentEntryParser(shard->get_entry(doc_id), schema);
+		DocumentEntry* entry = shard->get_entry(doc_id);
+		if (entry == nullptr) {
+			return nullptr;
+		}
+		return new DocumentEntryParser(entry, schema);
 	}
 
 	// DocumentCollection实现
