@@ -50,7 +50,22 @@ namespace BACH
 			if (it != lca_map.end()) {
 				return it->second;
 			}
-			return 0; // 默认返回值，或可以抛出异常
+			size_t x = field_id_x;
+			size_t y = field_id_y;
+			if (x >= pre.size() || y >= pre.size() || x >= high.size() || y >= high.size()) {
+				return 0;
+			}
+			while (high[x] > high[y]) {
+				x = pre[x];
+			}
+			while (high[y] > high[x]) {
+				y = pre[y];
+			}
+			while (x != y && x != SIZE_MAX && y != SIZE_MAX) {
+				x = pre[x];
+				y = pre[y];
+			}
+			return x == SIZE_MAX ? 0 : static_cast<field_type_t>(x);
 		}
 
 		// 会返回schema树中从lca到x的路径，需要保证field_id_lca一定是field_id_x的祖先

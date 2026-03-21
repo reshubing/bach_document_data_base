@@ -58,10 +58,10 @@ namespace BACH
 			std::shared_ptr<std::vector<std::pair<size_t, size_t>>> parser_ids,
 			std::vector<std::shared_ptr<DocumentSSTableParser>> parsers)
 			: doc_ids(std::move(doc_ids)), parser_ids(std::move(parser_ids)), parsers(std::move(parsers)) {
-				parser_is_first_visit.resize(parsers.size(), true);
-				bitmap_lca.resize(parsers.size());
-				bitmap_lca_to_root.resize(parsers.size());
-				bitmap_lca_null_mask.resize(parsers.size());	
+				parser_is_first_visit.resize(this->parsers.size(), true);
+				bitmap_lca.resize(this->parsers.size());
+				bitmap_lca_to_root.resize(this->parsers.size());
+				bitmap_lca_null_mask.resize(this->parsers.size());	
 			}
 	};
 	struct DiskXYResult {
@@ -74,7 +74,7 @@ namespace BACH
 			std::shared_ptr<std::vector<std::pair<size_t, size_t>>> parser_ids,
 			std::vector<std::shared_ptr<DocumentSSTableParser>> parsers)
 			: doc_ids(std::move(doc_ids)), parser_ids(std::move(parser_ids)), parsers(std::move(parsers)) {
-				bitmap_xy.resize(parsers.size());
+				bitmap_xy.resize(this->parsers.size());
 			}
 	};
 
@@ -95,6 +95,14 @@ namespace BACH
 		// [xy_index_ranges[i - 1], xy_index_ranges[i])范围内的xy_index属于doc_ids[i]中的doc_id
 	}; 
 
+	struct QueryBenchmarkTimings {
+		uint64_t prepare_ns = 0;
+		uint64_t x_to_lca_ns = 0;
+		uint64_t sync_ns = 0;
+		uint64_t lca_to_y_ns = 0;
+		uint64_t sum_ns = 0;
+	};
+
 	class Transaction
 	{
 	public:
@@ -111,6 +119,16 @@ namespace BACH
 		void DeleteDocument(collection_id_t collection_id, doc_id_t doc_id);
 		std::shared_ptr<DocumentEntry> GetDocument(Collection* collection, doc_id_t doc_id, time_t timestamp = 0);
 		size_t GetDocumentCount(collection_id_t collection_id);
+		uint64_t DebugSumInt64FieldByFilter(collection_id_t collection_id,
+			field_type_t field_id_x,
+			const ValueFilter<int64_t>& filter_x,
+			field_type_t field_id_y,
+			uint64_t mod);
+		std::pair<uint64_t, QueryBenchmarkTimings> DebugBenchmarkInt64FieldByFilter(collection_id_t collection_id,
+			field_type_t field_id_x,
+			const ValueFilter<int64_t>& filter_x,
+			field_type_t field_id_y,
+			uint64_t mod);
 
 		// 查询接口：执行多级过滤查询
 		// query_conditions: 查询条件列表，每个条件包含field_id和filter
@@ -129,13 +147,14 @@ namespace BACH
 
 		template<typename T>
 		std::pair<MemoryXYNodeInfo, std::vector<DiskXYResult>> filter_from_x_to_y(Collection* collection, field_type_t field_id_x, field_type_t field_id_y,
-			const ValueFilter<T>& filter_x, std::vector<DiskXYResult>& disk_x_results, MemoryXYNodeInfo& memory_xy_node_info, time_t read_epoch);
+			const ValueFilter<T>& filter_x, std::vector<DiskXYResult>& disk_x_results, MemoryXYNodeInfo& memory_xy_node_info, time_t read_epoch,
+			QueryBenchmarkTimings* timings = nullptr);
 
 		void sync_multi_layer_doc_ids(Collection* collection, field_type_t lca_field_id, MemoryLcaNodeInfo& memory_lca_node_info,
 			std::vector<DiskLcaResult>& disk_results, time_t read_epoch);
 
 		template<typename T>
-		std::shared_ptr<MemoryLcaNodeInfo> get_memory_lca_node_info_from_memory_xy_node_info(Collection* collection, MemoryXYNodeInfo& memory_xy_node_info, field_type_t field_id_xy, field_type_t field_id_lca, ValueFilter<T>& value_filter, time_t time);
+		std::shared_ptr<MemoryLcaNodeInfo> get_memory_lca_node_info_from_memory_xy_node_info(Collection* collection, MemoryXYNodeInfo& memory_xy_node_info, field_type_t field_id_xy, field_type_t field_id_lca, const ValueFilter<T>& value_filter, time_t time);
 
 		std::shared_ptr<MemoryXYNodeInfo> get_memory_xy_node_info_from_memory_lca_node_info(Collection* collection, MemoryLcaNodeInfo& memory_lca_node_info, field_type_t field_id_xy, field_type_t field_id_lca);
 

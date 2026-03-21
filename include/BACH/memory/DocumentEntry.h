@@ -17,8 +17,8 @@ namespace BACH
 
 	struct TreePointEntry{
         uint16_t field_type_index;//代表这个字段在CollectionSchema的field_index中的索引
-        uint16_t begin;//代表这个字段在string中的起始位置
-        uint16_t end;//代表这个字段在string中的结束位置
+        uint32_t begin;//代表这个字段在string中的起始位置，非叶子节点时复用为group唯一值
+        uint32_t end;//代表这个字段在string中的结束位置
         //[begin,end)
     };
 
@@ -61,9 +61,9 @@ namespace BACH
 		}
 
 		// 对于lca来说，其value值存放在TreePointEntry的begin这个值上面
-		uint8_t get_lca_field_value(size_t point_index_in_json_tree) const {
+		uint16_t get_lca_field_value(size_t point_index_in_json_tree) const {
 			TreePointEntry entry=json_field_pool[point_index_in_json_tree];
-			return static_cast<uint8_t>(entry.begin);
+			return static_cast<uint16_t>(entry.begin);
 		}
 
 		// 解析JSON并构建树结构，返回主键值
@@ -82,12 +82,14 @@ namespace BACH
 		// 递归解析JSON对象（原始版本，向后兼容）
 		void parse_json_object(const std::string& json_str, size_t& pos, size_t father_pos,
 							   const struct CollectionSchema* schema, std::vector<std::string>& pk_values,
-							   const std::string& prefix = "", size_t* pk_begin_pos_in_nested_object = nullptr, size_t* pk_end_pos_in_nested_object = nullptr);
+							   const std::string& prefix = "", size_t* pk_begin_pos_in_nested_object = nullptr,
+							   size_t* pk_end_pos_in_nested_object = nullptr, uint16_t* next_group_node_pk = nullptr);
 
 		// 优化的JSON解析方法
 		void parse_json_object_optimized(const std::string& json_str, size_t& pos, size_t father_pos,
 										  const struct CollectionSchema* schema, std::vector<std::string>& pk_values,
-										  const std::unordered_set<uint16_t>& primary_key_ids, const std::string& prefix);
+										  const std::unordered_set<uint16_t>& primary_key_ids, const std::string& prefix,
+										  uint16_t& next_group_node_pk);
 	};
 
 	// ==================== DocumentEntryParser ====================
@@ -163,7 +165,8 @@ namespace BACH
 		bool getNextValueIsNull(field_type_t field_id) {
 			if (!entry || tree_index >= entry->json_field_pool.size()) return true;
 			auto& point = entry->json_field_pool[tree_index];
-			return point.begin == point.end;  // begin == end 表示null
+			(void)field_id;
+			return point.end == static_cast<uint32_t>(-1);
 		}
 
 		// 获取字段值（根据类型T返回相应类型）
@@ -182,8 +185,18 @@ namespace BACH
 				// 字符串类型：从content中获取
 				std::string value = entry->content.substr(point.begin, point.end - point.begin);
 				return std::make_pair(not_deleted, value);
+			} else if constexpr (std::is_same_v<T, int32_t>) {
+				// 非叶子节点的唯一值存储在 point.begin 中；叶子 INT32 则从 content 中解析。
+				if (tree_index < entry->json_tree.size()) {
+					int32_t value = static_cast<int32_t>(point.begin);
+					return std::make_pair(not_deleted, value);
+				}
+				std::string value_str = entry->content.substr(point.begin, point.end - point.begin);
+				if (value_str.empty()) {
+					return std::make_pair(false, T{});
+				}
+				return std::make_pair(not_deleted, static_cast<int32_t>(std::stoi(value_str)));
 			} else if constexpr (std::is_same_v<T, uint8_t>) {
-				// uint8_t类型：用于非叶子节点，值存储在point.begin中
 				uint8_t value = static_cast<uint8_t>(point.begin);
 				return std::make_pair(not_deleted, value);
 			} else {
@@ -193,9 +206,7 @@ namespace BACH
 					return std::make_pair(false, T{});
 				}
 				// 简单的字符串转换（可以根据需要扩展）
-				if constexpr (std::is_same_v<T, int32_t>) {
-					return std::make_pair(not_deleted, static_cast<int32_t>(std::stoi(value_str)));
-				} else if constexpr (std::is_same_v<T, int64_t>) {
+				if constexpr (std::is_same_v<T, int64_t>) {
 					return std::make_pair(not_deleted, static_cast<int64_t>(std::stoll(value_str)));
 				} else if constexpr (std::is_same_v<T, double>) {
 					return std::make_pair(not_deleted, std::stod(value_str));

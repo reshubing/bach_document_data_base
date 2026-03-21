@@ -31,7 +31,7 @@ namespace BACH
 		collection_id_t AddCollection(const std::string& collection_name, const CollectionSchema& collection_schema);
 
 		bool should_switch_shard(std::shared_ptr<DocumentShard> shard);
-		void switch_active_shard(std::shared_ptr<DocumentCollection> collection);
+		bool switch_active_shard(std::shared_ptr<DocumentCollection> collection);
 
 		// 文档CRUD操作
 		doc_id_t PutDocument(collection_id_t collection_id, const document_t& document, time_t now_time);
@@ -39,7 +39,7 @@ namespace BACH
 		void DeleteDocument(collection_id_t collection_id, const PrimaryKeyValue& primary_key, time_t now_time);
 
 		// flush相关
-		void flush_shard_with_level0_merge(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id);
+			bool flush_shard_with_level0_merge(std::shared_ptr<DocumentShard> shard, collection_id_t collection_id);
 
 	private:
 		// 单个memtable大小限制：128MB

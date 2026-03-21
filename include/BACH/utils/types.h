@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <math.h>
+#include <type_traits>
 
 namespace BACH
 {
@@ -56,12 +57,13 @@ namespace BACH
 		GREATER_THAN_OR_EQUAL,
 		LESS_THAN,
 		LESS_THAN_OR_EQUAL,
+		IS_EVEN,
 	};
 	template<typename T>
 	struct ValueFilter {
 		ValueFilterType filter_type;
 		T filter_value;
-		bool is_filter(T value) {
+		bool is_filter(T value) const {
 			switch (filter_type) {
 				case ValueFilterType::EQUAL:
 					return value == filter_value;
@@ -75,6 +77,11 @@ namespace BACH
 					return value < filter_value;
 				case ValueFilterType::LESS_THAN_OR_EQUAL:
 					return value <= filter_value;
+				case ValueFilterType::IS_EVEN:
+					if constexpr (std::is_integral_v<T>) {
+						return (value & 1) == 0;
+					}
+					return false;
 				default:
 					return false; // 未知过滤类型，返回false
 			}

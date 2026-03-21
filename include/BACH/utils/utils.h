@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <algorithm>
+#include <type_traits>
 #include <vector>
 #include "Options.h"
 #include "types.h"
@@ -13,14 +14,20 @@
 #include <stdlib.h>
 namespace BACH
 {
-	namespace util
-	{
-		template<typename T>
-		inline void PutFixed(std::string& dst, T val)
+		namespace util
 		{
-			uint32_t n = sizeof(val);
-			dst.append((char*)(&val), n);
-		}
+			inline void PutFixed(std::string& dst, const std::string& val)
+			{
+				dst.append(val);
+			}
+
+			template<typename T>
+			inline void PutFixed(std::string& dst, T val)
+			{
+				static_assert(std::is_trivially_copyable_v<T>, "PutFixed only supports trivially copyable types");
+				uint32_t n = sizeof(val);
+				dst.append((char*)(&val), n);
+			}
 		template<typename T>
 		inline std::string PutFixed(T val)
 		{
@@ -191,7 +198,6 @@ namespace BACH
 				} else {
 					// 情况2：跨src块，拼接当前src块和下一个src块的位数据
 					uint64_t low_bit_count = 64 - local_offset; // 当前src块可提取的位数
-					// uint64_t high_bit_count = bit_count - low_bit_count; // 下一个src块需要提取的位数
 
 					// 提取当前src块的低位数据
 					if (src_block_idx < src_blocks) {
@@ -199,7 +205,7 @@ namespace BACH
 					}
 
 					// 提取下一个src块的高位数据并拼接
-					if (src_block_idx - 1 >= 0) {
+					if (src_block_idx > 0) {
 						tmp_dep |= src[src_block_idx - 1] << low_bit_count;
 					}
 				}
@@ -217,14 +223,22 @@ namespace BACH
 
 		inline uint32_t bitmap_get_mh_from_ml(
 			std::vector<uint64_t>& ml,
-			std::vector<uint64_t>& mh) 
+			std::vector<uint64_t>& mh,
+			size_t logical_count) 
 		{
 			uint32_t len = ml.size();
 			mh.clear();
 			mh.resize(len, 0);
-			mh[0] = (1ULL << 63) | (ml[0] >> 1);
+			if (len == 0 || logical_count == 0) {
+				return len;
+			}
+			size_t head_bits = logical_count % 64;
+			if (head_bits == 0) {
+				head_bits = 64;
+			}
+			mh[0] = (1ULL << (head_bits - 1)) | (ml[0] >> 1);
 			for (size_t i = 1; i < len; ++i) {
-				mh[i] = (ml[i-1] << 63) | (ml[i] >> 1);
+				mh[i] = ((ml[i - 1] & 1ULL) << 63) | (ml[i] >> 1);
 			}
 			return len;
 		}
@@ -250,7 +264,59 @@ namespace BACH
 				}
 				//  std::cout<<std::bitset<64>(res[i]) << "res - ml\n";
 			}
-		}		
+		}
+
+		inline std::pair<size_t, uint64_t> bitmap_slot_by_rank(
+			size_t rank,
+			size_t logical_count,
+			size_t block_count)
+		{
+			size_t padded_width = block_count * 64;
+			size_t global_index = padded_width - logical_count + rank;
+			size_t block_index = global_index / 64;
+			size_t bit_index_from_left = global_index % 64;
+			return {block_index, 1ULL << (63 - bit_index_from_left)};
+		}
+
+		inline bool bitmap_test_by_rank(
+			const std::vector<uint64_t>& bitmap,
+			size_t logical_count,
+			size_t rank)
+		{
+			if (rank >= logical_count || bitmap.empty()) {
+				return false;
+			}
+			auto [block_index, bit_mask] = bitmap_slot_by_rank(rank, logical_count, bitmap.size());
+			return block_index < bitmap.size() && (bitmap[block_index] & bit_mask) != 0;
+		}
+
+		inline void bitmap_set_by_rank(
+			std::vector<uint64_t>& bitmap,
+			size_t logical_count,
+			size_t rank)
+		{
+			if (rank >= logical_count || bitmap.empty()) {
+				return;
+			}
+			auto [block_index, bit_mask] = bitmap_slot_by_rank(rank, logical_count, bitmap.size());
+			if (block_index < bitmap.size()) {
+				bitmap[block_index] |= bit_mask;
+			}
+		}
+
+		inline void bitmap_clear_by_rank(
+			std::vector<uint64_t>& bitmap,
+			size_t logical_count,
+			size_t rank)
+		{
+			if (rank >= logical_count || bitmap.empty()) {
+				return;
+			}
+			auto [block_index, bit_mask] = bitmap_slot_by_rank(rank, logical_count, bitmap.size());
+			if (block_index < bitmap.size()) {
+				bitmap[block_index] &= ~bit_mask;
+			}
+		}
 
 		inline std::string BuildSSTPath(std::string_view label,
 			uint32_t level, doc_id_t doc_id_b, idx_t id)

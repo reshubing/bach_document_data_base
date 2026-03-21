@@ -106,7 +106,7 @@ namespace BACH
 
 		// 根据bitmap对bitmap中值为1的相应位对应的列存值进行过滤
 		template<typename T>
-		void filter_columnar_data_by_bitmap(field_type_t field_id, std::vector<uint64_t>& bitmap, ValueFilter<T>& value_filter, time_t time);
+		void filter_columnar_data_by_bitmap(field_type_t field_id, std::vector<uint64_t>& bitmap, const ValueFilter<T>& value_filter, time_t time);
 
 		// 获得field_id属性的所有null掩码
 		void get_all_null_mask_for_field_id(field_type_t field_id, std::vector<uint64_t>& bitmap);
@@ -116,7 +116,7 @@ namespace BACH
 
 		// x到lca的过滤
 		template<typename T>
-		std::vector<uint64_t> filter_columnar_data_by_bitmap_from_x_to_lca(field_type_t field_id_x, field_type_t field_id_lca, std::vector<uint64_t>& bitmap_x, ValueFilter<T>& value_filter, time_t time);
+		std::vector<uint64_t> filter_columnar_data_by_bitmap_from_x_to_lca(field_type_t field_id_x, field_type_t field_id_lca, std::vector<uint64_t>& bitmap_x, const ValueFilter<T>& value_filter, time_t time);
 
 		// lca到y的过滤
 		std::vector<uint64_t> filter_columnar_data_by_bitmap_from_lca_to_y(field_type_t field_id_lca, field_type_t field_id_y, std::vector<uint64_t>& bitmap_lca);
@@ -175,6 +175,10 @@ namespace BACH
 		void ReadSpecialPositionVariableLengthFieldDataBuffer(field_type_t field_id, size_t read_begin_pos);
 		void ReadSpecialPositionFieldOffsetBuffer(field_type_t field_id, size_t read_begin_pos);
 		void ReadFieldMaskBuffer(field_type_t field_id);
+		size_t getFieldSectionSize(field_type_t field_id) const;
+		size_t getVariableOffsetBytes(field_type_t field_id) const;
+		size_t getNullMaskBytes(field_type_t field_id) const;
+		size_t getStoredMaskBytes(field_type_t field_id) const;
 
 		// 字段值获取辅助函数
 		std::pair<bool, std::string> getNowVariableLengthFieldValue(field_type_t field_id, time_t time);
@@ -250,8 +254,8 @@ namespace BACH
 		std::vector<size_t> field_null_mask_buffer_pos;
 		std::vector<size_t> field_null_mask_buffer_len;
 		std::vector<size_t> field_null_mask_now_pos;
-		std::vector<uint8_t> field_null_mask_now_value;
-		std::vector<uint8_t> field_null_mask_cnt; // 为field_null_mask_now_value计数，因为field_null_mask_now_value是uint8_t类型的，一个uint8_t实际上是8个null掩码，所以需要计数，范围是0～7
+		std::vector<uint64_t> field_null_mask_now_value;
+		std::vector<uint8_t> field_null_mask_cnt; // 为field_null_mask_now_value计数，每个 uint64_t 对应 64 个 null 掩码位
 
 		friend class FileManager;
 	};

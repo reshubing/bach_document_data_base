@@ -54,9 +54,14 @@ namespace BACH
 		void merging_tree_with_shard(std::vector<DocumentSSTableParser>& parsers, std::vector<int>& file_ids,
 		                           std::vector<size_t>& parser_ids, DocumentEntryParser* entry_parser,
 		                           size_t shard_parser_idx, doc_id_t doc_id, time_t time);
+		void copy_single_parser_tree(DocumentSSTableParser& parser, size_t parser_id, time_t time);
+		void copy_single_parser_node(DocumentSSTableParser& parser, size_t parser_id, size_t parent_out_idx, time_t time);
 		void find_lca(field_type_t field_id, size_t node_idx);
 		static std::pair<bool, FieldValue> getNextFieldValue(DocumentSSTableParser& parser, field_type_t field_id,
 		                                                     FieldType field_type, time_t time);
+		static std::pair<bool, FieldValue> getSpecialPositionFieldValue(DocumentSSTableParser& parser, field_type_t field_id,
+		                                                               field_value_pos_in_columnar_data_t pos,
+		                                                               FieldType field_type, time_t time);
 
 	private:
 		// FieldValue 辅助函数

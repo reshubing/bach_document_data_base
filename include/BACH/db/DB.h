@@ -29,6 +29,9 @@ namespace BACH
 		std::shared_ptr<DocumentCollection> GetCollectionByCollectionId(collection_id_t collection_id);
 		std::shared_ptr<DocumentCollection> GetCollectionByCollectionName(const std::string& collection_name);
 		std::vector<std::shared_ptr<DocumentCollection>> GetAllCollections();
+		void FlushCollection(collection_id_t collection_id);
+		void WaitForBackgroundCompactions();
+		void DebugPrintCollectionFiles(collection_id_t collection_id);
 		void ProgressVersion(VersionEdit* edit, time_t time,
 			std::shared_ptr<DocumentShard> shard = NULL, bool force_level = false);
 
@@ -45,9 +48,10 @@ namespace BACH
 		Version * current_version = NULL;
 		std::vector<std::shared_ptr<std::thread>> compact_thread;
 		std::atomic<size_t> working_compact_thread = 0;
-		std::atomic<bool> progressing_read_version = false;
-		bool close = false;
-		//compaction loop for background thread
+			std::atomic<bool> progressing_read_version = false;
+			bool close = false;
+			bool preserve_current_version_on_close = true;
+			//compaction loop for background thread
 		void CompactLoop();
 		void ProgressReadVersion();
 		time_t get_read_time();
